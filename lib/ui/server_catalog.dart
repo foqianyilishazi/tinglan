@@ -9,17 +9,19 @@ import '../playback/player.dart';
 import 'style.dart';
 import 'tracks.dart';
 
-/// Only mounted for a Subsonic or Navidrome connection. Keep drill-down in
-/// the music tab so that the bottom player remains available at every level.
+/// Mounted on demand for a Subsonic or Navidrome connection. Keep drill-down
+/// within the current view so that back restores its original album order.
 class ServerCatalog extends StatefulWidget {
   const ServerCatalog({
     super.key,
     required this.artists,
+    this.newest = false,
     required this.gateway,
     required this.library,
     required this.player,
-  });
+  }) : assert(!artists || !newest);
   final bool artists;
+  final bool newest;
   final Gateway gateway;
   final Library library;
   final Player player;
@@ -42,6 +44,7 @@ class _ServerCatalogState extends State<ServerCatalog> {
 
   bool get _artistIndex => widget.artists && _artist == null;
   bool get _details => _artist != null || _album != null;
+  bool get _newestIndex => widget.newest && !_details;
   String get _kind => _artistIndex
       ? '艺术家'
       : _album == null
@@ -58,6 +61,7 @@ class _ServerCatalogState extends State<ServerCatalog> {
   void didUpdateWidget(ServerCatalog oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.gateway != oldWidget.gateway ||
+        oldWidget.newest != widget.newest ||
         oldWidget.artists != widget.artists) {
       _artist = null;
       _artistAlbums = null;
@@ -93,7 +97,11 @@ class _ServerCatalogState extends State<ServerCatalog> {
       } else if (widget.artists) {
         await _catalog.loadArtists(refresh: refresh);
       } else {
-        await _catalog.loadAlbums(refresh: refresh, next: next);
+        await _catalog.loadAlbums(
+          refresh: refresh,
+          next: next,
+          newest: widget.newest,
+        );
       }
     } catch (error) {
       if (mounted && revision == _revision) {
@@ -118,9 +126,15 @@ class _ServerCatalogState extends State<ServerCatalog> {
   Widget build(BuildContext context) {
     final artist = _artist;
     final album = _album;
-    final albums = artist == null
-        ? _catalog.albums
-        : _artistAlbums ?? const <SubsonicAlbum>[];
+    final albums = artist != null
+        ? _artistAlbums ?? const <SubsonicAlbum>[]
+        : widget.newest
+        ? _catalog.newestAlbums
+        : _catalog.albums;
+    final hasMore =
+        !widget.artists &&
+        !_details &&
+        (widget.newest ? _catalog.hasMoreNewest : _catalog.hasMore);
     final empty = _artistIndex
         ? _catalog.artists.isEmpty
         : album == null
@@ -143,7 +157,9 @@ class _ServerCatalogState extends State<ServerCatalog> {
                 ),
               Expanded(
                 child: Text(
-                  album?.name ?? artist?.name ?? '服务器$_kind',
+                  _newestIndex
+                      ? '最近添加的专辑'
+                      : album?.name ?? artist?.name ?? '服务器$_kind',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: context.type.titleMedium?.copyWith(
@@ -164,6 +180,7 @@ class _ServerCatalogState extends State<ServerCatalog> {
                 'catalog',
                 _client.scope,
                 widget.artists,
+                widget.newest,
                 artist?.id,
                 album?.id,
               )),
@@ -197,18 +214,9 @@ class _ServerCatalogState extends State<ServerCatalog> {
                   _albumGrid(albums),
                 ],
                 if (empty && !_busy && _error == null)
-                  _feedback('暂无可显示的$_kind'),
-                if (!widget.artists &&
-                    !_details &&
-                    _catalog.hasMore &&
-                    _retryNext &&
-                    _error != null)
-                  _feedback(_error!),
-                if (!widget.artists &&
-                    !_details &&
-                    _catalog.hasMore &&
-                    _error == null &&
-                    !empty)
+                  _feedback(_newestIndex ? '暂无最近添加的专辑' : '暂无可显示的$_kind'),
+                if (hasMore && _retryNext && _error != null) _feedback(_error!),
+                if (hasMore && _error == null && !empty)
                   SliverToBoxAdapter(
                     child: TextButton(
                       onPressed: _busy ? null : () => _load(next: true),

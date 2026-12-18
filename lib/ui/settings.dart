@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/gateway.dart';
 import '../core/library.dart';
 import '../core/service.dart';
+import 'desktop_controls.dart';
 import 'style.dart';
 import 'tracks.dart';
 
@@ -75,6 +76,33 @@ class SettingsPage extends StatelessWidget {
       profile.kind == ServiceKind.local
       ? profile.kind.label
       : '${profile.kind.label} · ${Uri.parse(profile.address).host}';
+
+  void _shortcuts(BuildContext context) {
+    final key = Theme.of(context).platform == TargetPlatform.macOS
+        ? '⌘'
+        : 'Ctrl';
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('播放快捷键'),
+        scrollable: true,
+        content: Text(
+          '空格　播放或暂停\n'
+          '$key + ← / →　上一首或下一首\n'
+          '$key + ↑ / ↓　音量加减 5%\n'
+          '$key + Shift + M　静音或恢复\n\n'
+          '在主界面和播放页使用，只调节听澜的音量。',
+          style: context.type.bodyMedium?.copyWith(height: 1.7),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _startupChoice(BuildContext context) {
     final enabled = library.resumeLastService;
@@ -165,6 +193,17 @@ class SettingsPage extends StatelessWidget {
         ),
       ),
       const Divider(),
+      if (isDesktopPlayer(context))
+        ListTile(
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 4,
+          ),
+          leading: const Icon(Icons.keyboard_outlined),
+          title: const Text('播放快捷键'),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => _shortcuts(context),
+        ),
       ListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
         leading: const BrandMark(size: 32),
@@ -173,7 +212,7 @@ class SettingsPage extends StatelessWidget {
         onTap: () => showAboutDialog(
           context: context,
           applicationName: '听澜',
-          applicationVersion: '0.1.5',
+          applicationVersion: '0.1.6',
           applicationIcon: const BrandMark(size: 48),
         ),
       ),

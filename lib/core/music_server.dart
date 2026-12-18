@@ -10,6 +10,8 @@ import 'track.dart';
 
 /// An authenticated music library, kept only for the selected session.
 abstract class MusicServer {
+  /// Stable digest of the authenticated identity, available after ping().
+  String get accountScope;
   void close() {}
   Future<void> ping();
   Future<List<Track>> randomSongs();

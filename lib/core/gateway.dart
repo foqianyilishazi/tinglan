@@ -6,6 +6,8 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import 'artwork_cache.dart';
+import 'online_history.dart';
 import 'native.dart';
 import 'meting.dart';
 import 'music_server.dart';
@@ -45,11 +47,18 @@ class Gateway {
     http.Client Function()? client,
     String? Function(Track)? cachedPath,
     this.meting,
+    String? historyScope,
+    this.artworkCache,
     this.server,
     this.serverSource = MusicSource.subsonic,
-  }) : _client = client ?? http.Client.new,
+  }) : _historyScope = historyScope,
+       _client = client ?? http.Client.new,
        assert(meting == null || server == null),
        _cachedPath = cachedPath;
+  final ArtworkCache? artworkCache;
+  OnlineHistory? history;
+  final String? _historyScope;
+  String? get historyScope => _closed ? null : history?.scope ?? _historyScope;
   final MetingClient? meting;
   final MusicServer? server;
   final MusicSource serverSource;
@@ -69,6 +78,7 @@ class Gateway {
   void close() {
     if (_closed) return;
     _closed = true;
+    history = null;
     playlistOrders.clear();
     server?.close();
     meting?.close();
@@ -268,15 +278,28 @@ class Gateway {
     }
     if (_artwork.length >= 12) _artwork.remove(_artwork.keys.first);
     late final Future<Uint8List?> pending;
-    pending = _loadArtwork(track).catchError((Object error, StackTrace stack) {
-      if (identical(_artwork[key], pending)) _artwork.remove(key);
-      Error.throwWithStackTrace(error, stack);
-    });
+    final cache = artworkCache;
+    final scope = historyScope;
+    final request = cache == null || scope == null
+        ? _loadArtwork(track)
+        : cache.load(scope, track, () => _loadArtwork(track));
+    pending = request
+        .then((bytes) {
+          if (bytes == null && identical(_artwork[key], pending)) {
+            _artwork.remove(key);
+          }
+          return _closed ? null : bytes;
+        })
+        .catchError((Object error, StackTrace stack) {
+          if (identical(_artwork[key], pending)) _artwork.remove(key);
+          Error.throwWithStackTrace(error, stack);
+        });
     _artwork[key] = pending;
     return pending;
   }
 
   Future<Uint8List?> _loadArtwork(Track track) async {
+    if (_closed) return null;
     if (server != null) return server!.artwork(track);
     final uri = await picture(track);
     if (uri == null || _closed) return null;

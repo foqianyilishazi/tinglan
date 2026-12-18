@@ -6,16 +6,15 @@ class SubsonicCatalog {
   SubsonicCatalog._(this._client);
   final SubsonicClient _client;
   List<SubsonicArtist>? _artists;
-  final _albums = <SubsonicAlbum>[];
-  final _ids = <String>{};
-  int _offset = 0;
-  bool _hasMore = true;
+  final _byName = _AlbumPages();
+  final _newest = _AlbumPages();
   Future<void>? _artistRequest;
-  Future<void>? _albumRequest;
 
   List<SubsonicArtist> get artists => _artists ?? const [];
-  List<SubsonicAlbum> get albums => _albums;
-  bool get hasMore => _hasMore;
+  List<SubsonicAlbum> get albums => _byName.albums;
+  bool get hasMore => _byName.hasMore;
+  List<SubsonicAlbum> get newestAlbums => _newest.albums;
+  bool get hasMoreNewest => _newest.hasMore;
 
   Future<void> loadArtists({bool refresh = false}) {
     if (_client._closed) throw const MusicError('音乐服务已断开');
@@ -30,32 +29,45 @@ class SubsonicCatalog {
         .whenComplete(() => _artistRequest = null);
   }
 
-  Future<void> loadAlbums({bool refresh = false, bool next = false}) {
+  Future<void> loadAlbums({
+    bool refresh = false,
+    bool next = false,
+    bool newest = false,
+  }) {
     if (_client._closed) throw const MusicError('音乐服务已断开');
+    final pages = newest ? _newest : _byName;
     if (!refresh &&
-        _albumRequest == null &&
-        (!_hasMore || (!next && _offset != 0))) {
+        pages.request == null &&
+        (!pages.hasMore || (!next && pages.offset != 0))) {
       return Future.value();
     }
-    return _albumRequest ??= _fetchAlbums(
-      refresh,
-    ).whenComplete(() => _albumRequest = null);
+    return pages.request ??= _client
+        .albumPage(offset: refresh ? 0 : pages.offset, newest: newest)
+        .then((page) {
+          if (refresh) {
+            pages.ids.clear();
+            pages.albums.clear();
+          }
+          final before = pages.albums.length;
+          pages.albums.addAll(page.albums.where((a) => pages.ids.add(a.id)));
+          if (page.hasMore && pages.albums.length == before) {
+            throw const MusicError('服务器重复返回同一页，请刷新专辑');
+          }
+          pages.offset = page.nextOffset;
+          pages.hasMore = page.hasMore;
+        })
+        .whenComplete(() => pages.request = null);
   }
+}
 
-  Future<void> _fetchAlbums(bool refresh) async {
-    final page = await _client.albumPage(offset: refresh ? 0 : _offset);
-    if (refresh) {
-      _ids.clear();
-      _albums.clear();
-    }
-    final before = _albums.length;
-    _albums.addAll(page.albums.where((album) => _ids.add(album.id)));
-    if (page.hasMore && _albums.length == before) {
-      throw const MusicError('服务器重复返回同一页，请刷新专辑');
-    }
-    _offset = page.nextOffset;
-    _hasMore = page.hasMore;
-  }
+// Server order determines not just the displayed items but the next offset,
+// overlap at page boundaries and which in-flight request can be reused.
+class _AlbumPages {
+  final albums = <SubsonicAlbum>[];
+  final ids = <String>{};
+  int offset = 0;
+  bool hasMore = true;
+  Future<void>? request;
 }
 
 typedef SubsonicArtist = ({
@@ -75,12 +87,12 @@ typedef SubsonicAlbum = ({
 
 extension SubsonicBrowse on SubsonicClient {
   Future<({List<SubsonicAlbum> albums, int nextOffset, bool hasMore})>
-  albumPage({int offset = 0, int limit = 100}) async {
+  albumPage({int offset = 0, int limit = 100, bool newest = false}) async {
     if (offset < 0 || limit < 1 || limit > 500) {
       throw const MusicError('无效的专辑分页参数');
     }
     final response = await _api('getAlbumList2', {
-      'type': 'alphabeticalByName',
+      'type': newest ? 'newest' : 'alphabeticalByName',
       'size': '$limit',
       'offset': '$offset',
     });

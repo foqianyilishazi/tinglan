@@ -9,7 +9,7 @@ import '../core/subsonic.dart';
 import '../core/playlist_order.dart';
 import '../core/track.dart';
 import '../playback/player.dart';
-import 'playlist_sort.dart';
+import 'playlist_filter.dart';
 import 'style.dart';
 import 'tracks.dart';
 
@@ -572,6 +572,8 @@ class _PlaylistDetailState extends State<PlaylistDetail> {
       widget.gateway.playlistOrders[widget.list.id] ?? PlaylistOrder.original;
   List<Track>? _source;
   late List<Track> _ordered;
+  // The loading sliver temporarily replaces the filter after a removal.
+  String? _playlistQuery;
 
   SubsonicClient? get _remote {
     final client = widget.gateway.server;
@@ -673,32 +675,24 @@ class _PlaylistDetailState extends State<PlaylistDetail> {
       _source = source;
       _ordered = _order.apply(source);
     }
-    final songs = _ordered;
     return [
-      SliverToBoxAdapter(
-        child: Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text('共 ${songs.length} 首'),
-            _PlayAll(onPlay: () => widget.player.start(songs, 0)),
-            PlaylistSortButton(
-              order: _order,
-              songs: source,
-              local: false,
-              onChanged: _sort,
-            ),
-          ],
+      PlaylistFilter(
+        ordered: _ordered,
+        local: false,
+        order: _order,
+        onSort: _sort,
+        initialQuery: _playlistQuery,
+        onQueryChanged: (value) => _playlistQuery = value,
+        play: (songs) => widget.player.start(songs, 0),
+        rows: (songs) => Songs(
+          songs,
+          widget.player,
+          library: widget.library,
+          onRemoveFromServer: _remote?.canEdit(widget.list) == true
+              ? (i) => _remove(source, songs[i])
+              : null,
+          gateway: widget.gateway,
         ),
-      ),
-      Songs(
-        songs,
-        widget.player,
-        library: widget.library,
-        onRemoveFromServer: _remote?.canEdit(widget.list) == true
-            ? (i) => _remove(source, songs[i])
-            : null,
-        gateway: widget.gateway,
       ),
     ];
   }

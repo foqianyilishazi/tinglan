@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
+import 'artwork_cache.dart';
+import 'online_history.dart';
 import 'native.dart';
 import 'playlist_order.dart';
 import 'resume.dart';
@@ -36,7 +38,8 @@ class Playlist {
 /// Stores local tracks, app-owned files and optional account-scoped metadata.
 class Library extends ChangeNotifier {
   Library.open(Directory home)
-    : _media = Directory(p.join(home.path, 'music')),
+    : artworkCache = ArtworkCache(home),
+      _media = Directory(p.join(home.path, 'music')),
       _cache = Directory(p.join(home.path, 'cache')),
       _db = sqlite3.open(p.join(home.path, 'library.sqlite')) {
     _db.execute('PRAGMA foreign_keys=ON');
@@ -85,8 +88,14 @@ class Library extends ChangeNotifier {
     _db.execute(
       "CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT)",
     );
+    _db.execute('''CREATE TABLE IF NOT EXISTS service_scopes(
+        scope TEXT PRIMARY KEY, profile TEXT NOT NULL)''');
     _reload();
   }
+
+  final ArtworkCache artworkCache;
+  OnlineHistory openHistory(String scope, bool Function(Track) owns) =>
+      OnlineHistory(_db, scope, owns, notifyListeners);
 
   final Directory _media;
   final Directory _cache;
@@ -96,7 +105,7 @@ class Library extends ChangeNotifier {
   final _favorites = <String>{};
   late List<Track> _tracks;
   late Map<String, Track> _byKey;
-  late OfflineResume _resume;
+  late QueueResume _resume;
   late List<Track> _recentTracks;
   bool _importing = false;
   final _downloads = <String, Future<void>>{};
@@ -233,6 +242,71 @@ class Library extends ChangeNotifier {
     ]);
   }
 
+  void _forgetHistory(String profile) {
+    final scopes = _db.select(
+      'SELECT scope FROM service_scopes WHERE profile=?',
+      [profile],
+    );
+    for (final row in scopes) {
+      final scope = row['scope'] as String;
+      artworkCache.clearScope(scope);
+      _db.execute('DELETE FROM settings WHERE instr(name,?)=1', [
+        'history.$scope.',
+      ]);
+    }
+    _db.execute('DELETE FROM service_scopes WHERE profile=?', [profile]);
+  }
+
+  List<String> searchHistory(String scope, MusicSource source) {
+    final raw = _setting('history.$scope.search.${source.name}');
+    if (raw != null) {
+      try {
+        final terms = jsonDecode(raw);
+        if (terms is List) return terms.whereType<String>().take(12).toList();
+      } on FormatException {
+        // A damaged optional preference must not prevent a new search.
+      }
+    }
+    return const [];
+  }
+
+  void rememberSearch(String scope, MusicSource source, String term) {
+    final query = term.trim();
+    if (query.isEmpty || query.length > 128) return;
+    _saveSearch(
+      scope,
+      source,
+      [
+        query,
+        for (final item in searchHistory(scope, source))
+          if (item.toLowerCase() != query.toLowerCase()) item,
+      ].take(12).toList(),
+    );
+  }
+
+  void clearSearchHistory(String scope, MusicSource source, {String? term}) {
+    _saveSearch(
+      scope,
+      source,
+      term == null
+          ? []
+          : searchHistory(scope, source).where((item) => item != term).toList(),
+    );
+  }
+
+  void _saveSearch(String scope, MusicSource source, List<String> items) {
+    final name = 'history.$scope.search.${source.name}';
+    if (items.isEmpty) {
+      _db.execute('DELETE FROM settings WHERE name=?', [name]);
+    } else {
+      _db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', [
+        name,
+        jsonEncode(items),
+      ]);
+    }
+    notifyListeners();
+  }
+
   void forgetProfile(ServiceProfile profile) {
     final remaining = profilesFor(
       profile.kind,
@@ -242,6 +316,7 @@ class Library extends ChangeNotifier {
       if (_setting('startupTarget')?.startsWith(prefix) == true) {
         clearStartupTarget();
       }
+      _forgetHistory(profile.key);
       serverIndex.clear(profile.key);
     }
     _saveProfiles(profile.kind, remaining);
@@ -253,7 +328,11 @@ class Library extends ChangeNotifier {
           p.key == profile.key ? p.copyWith(name: name) : p,
       ]);
 
-  void rememberService(ServiceProfile profile, {StartupAccess? startup}) {
+  void rememberService(
+    ServiceProfile profile, {
+    StartupAccess? startup,
+    String? historyScope,
+  }) {
     final kind = profile.kind;
     final key = profile.key;
     final access =
@@ -261,6 +340,12 @@ class Library extends ChangeNotifier {
     _db.execute('BEGIN');
     try {
       if (kind != ServiceKind.local) {
+        if (historyScope != null) {
+          _db.execute('INSERT OR IGNORE INTO service_scopes VALUES(?,?)', [
+            historyScope,
+            key,
+          ]);
+        }
         final profiles = profilesFor(kind);
         final previous = profiles.where((p) => p.key == key).firstOrNull;
         _saveProfiles(kind, [
@@ -287,6 +372,7 @@ class Library extends ChangeNotifier {
       clearStartupTarget();
     }
     for (final profile in profilesFor(kind)) {
+      _forgetHistory(profile.key);
       serverIndex.clear(profile.key);
     }
     _db.execute(
@@ -336,8 +422,10 @@ class Library extends ChangeNotifier {
           .map((row) => _byKey[row['trackKey']])
           .whereType<Track>(),
     );
-    _resume = OfflineResume(_db, _byKey);
+    _resume = QueueResume.offline(_db, _byKey);
   }
+
+  bool hasOfflineCopy(Track track) => _byKey.containsKey(track.key);
 
   Track? find(String key) {
     final offline = _byKey[key];

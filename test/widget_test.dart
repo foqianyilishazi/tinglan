@@ -1178,6 +1178,119 @@ void main() {
     },
   };
 
+  testWidgets('Navidrome 首页点最近添加才查最新专辑，返回不重新请求推荐', (tester) async {
+    final requests = <String>[];
+    var recommendations = 0;
+    await connectNavidrome(
+      tester,
+      (uri) {
+        requests.add(uri.pathSegments.last);
+        expect(uri.queryParameters['type'], 'newest');
+        return {
+          'albumList2': {
+            'album': [
+              {'id': 'latest', 'name': '最新专辑'},
+            ],
+          },
+        };
+      },
+      onRecommendations: () {
+        recommendations++;
+        return {
+          'randomSongs': {
+            'song': [
+              {'id': 'preview', 'title': '随机试听'},
+            ],
+          },
+        };
+      },
+    );
+    expect(requests, isEmpty);
+    await tap(tester, find.text('最近添加'));
+    expect(find.text('最新专辑'), findsOneWidget);
+    expect(requests, ['getAlbumList2.view']);
+    await tap(tester, find.byType(BackButton));
+    expectRecommendation('随机试听');
+    expect(recommendations, 1);
+    expect(player.current, isNull);
+  });
+
+  testWidgets('Meting 双倍字号可清空账号历史，保留上次进度，点击后才出声', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final profile = ServiceProfile(ServiceKind.meting, 'https://demo.example');
+    library.gateway = profile.address;
+    const first = Track(
+      id: 'm1',
+      source: MusicSource.kugou,
+      title: '旧时光',
+      artist: '小明',
+    );
+    const other = Track(
+      id: 'm2',
+      source: MusicSource.netease,
+      title: '一起听海',
+      artist: '小溪',
+    );
+    final history = library.openHistory('session', gateway.canAccess);
+    gateway.history = history;
+    history.markPlayed(first);
+    history.markPlayed(other);
+    history.resume.save(
+      [first, other],
+      1,
+      const Duration(seconds: 75),
+      RepeatMode.one,
+    );
+    await tester.pumpWidget(
+      OpenM(
+        home: Shell(
+          library: library,
+          gateway: gateway,
+          player: player,
+          service: profile,
+          onSwitch: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('听到 1:15 · 在线队列 2 首'), findsOneWidget);
+    expect(player.current, isNull);
+    expect(gateway.requests, isEmpty);
+    expect(history.recent, hasLength(2));
+    await tester.scrollUntilVisible(
+      find.text('全部 2 首'),
+      160,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('全部 2 首').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('全部 2 首'));
+    await tester.pumpAndSettle();
+    await tap(tester, find.byTooltip('清空最近播放'));
+    await tap(tester, find.text('清空'));
+    expect(history.recent, isEmpty);
+    await tap(tester, find.byType(BackButton));
+    expect(player.current, isNull);
+    await tester.scrollUntilVisible(
+      find.text('继续播放'),
+      -140,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('继续播放'));
+    await tester.pumpAndSettle();
+    expect(player.current?.key, other.key);
+    expect(player.position.inSeconds, 75);
+    expect(player.repeat, RepeatMode.one);
+    expect(player.playing, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('随心听只在点播时启动，浏览和刷新不会替换队列，缩窗不重新取歌', (tester) async {
     var requests = 0;
     await connectNavidrome(

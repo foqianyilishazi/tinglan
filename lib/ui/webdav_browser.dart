@@ -29,7 +29,9 @@ class WebDavBrowser extends StatefulWidget {
     required this.player,
     required this.library,
     required this.onSearch,
+    this.header,
   });
+  final Widget? header;
   final DavLocation location;
   final Gateway gateway;
   final Player player;
@@ -133,6 +135,8 @@ class _WebDavBrowserState extends State<WebDavBrowser> {
                 return CustomScrollView(
                   key: PageStorageKey(current?.uri ?? location.client.base),
                   slivers: [
+                    if (current == null && widget.header != null)
+                      SliverToBoxAdapter(child: widget.header),
                     SliverList.builder(
                       itemCount: data.folders.length,
                       itemBuilder: (context, i) {

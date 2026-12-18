@@ -11,7 +11,7 @@ import 'src/protected_audio.dart';
 
 export '../core/track.dart' show RepeatMode;
 export 'src/handler.dart'
-    show Player, QueuePlayer, RestorablePlayer, PagedPlayer;
+    show Player, QueuePlayer, RestorablePlayer, PagedPlayer, VolumePlayer;
 
 Future<PlaybackHandler>? _instance;
 

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../core/gateway.dart';
 import '../core/library.dart';
+import '../core/resume.dart';
 import '../core/service.dart';
 import '../core/song_pages.dart';
 import '../core/subsonic.dart';
@@ -12,10 +13,12 @@ import '../core/music_server.dart';
 import '../core/track.dart';
 import '../core/webdav.dart';
 import '../playback/player.dart';
+import 'desktop_controls.dart';
 import 'listening_feature.dart';
 import 'local_collection.dart';
 import 'music_sidebar.dart';
 import 'now_playing.dart';
+import 'recent_shelf.dart';
 import 'search.dart';
 import 'settings.dart';
 import 'style.dart';
@@ -44,7 +47,15 @@ class Shell extends StatefulWidget {
 }
 
 class _ShellState extends State<Shell> {
-  late int _page = widget.service?.kind == ServiceKind.meting ? 1 : 0;
+  late int _page =
+      widget.service?.kind == ServiceKind.meting && _savedOnline == null
+      ? 1
+      : 0;
+
+  PlaybackBookmark? get _savedOnline =>
+      player.current == null ? widget.gateway.history?.resume.read() : null;
+  List<Track> get _recent => widget.gateway.history?.recent ?? const [];
+
   bool _choosing = false;
 
   int _collectionPage = 0;
@@ -128,81 +139,85 @@ class _ShellState extends State<Shell> {
     final width = MediaQuery.sizeOf(context).width;
     final wide = _wide;
     final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
-    return Scaffold(
-      bottomNavigationBar: wide || keyboard
-          ? null
-          : _NavigationSurface(
-              child: NavigationBar(
-                selectedIndex: _page,
-                onDestinationSelected: _go,
-                destinations: [
-                  for (final tab in musicTabs)
-                    NavigationDestination(
-                      icon: Icon(tab.$2),
-                      selectedIcon: Icon(tab.$3),
-                      label: tab.$1,
-                    ),
-                ],
+    return DesktopPlaybackShortcuts(
+      player: player,
+      child: Scaffold(
+        bottomNavigationBar: wide || keyboard
+            ? null
+            : _NavigationSurface(
+                child: NavigationBar(
+                  selectedIndex: _page,
+                  onDestinationSelected: _go,
+                  destinations: [
+                    for (final tab in musicTabs)
+                      NavigationDestination(
+                        icon: Icon(tab.$2),
+                        selectedIcon: Icon(tab.$3),
+                        label: tab.$1,
+                      ),
+                  ],
+                ),
               ),
-            ),
-      body: SafeArea(
-        bottom: wide || keyboard,
-        child: Row(
-          children: [
-            if (wide)
-              MusicSidebar(
-                page: _page,
-                selected: _section,
-                sections: _sections,
-                localPage: _collectionPage,
-                onPage: _go,
-                onServer: (section) => _go(2, section: section),
-                onLocal: (index) => _go(2, localPage: index),
-              ),
-            Expanded(
-              key: const ValueKey('main'),
-              child: ListenableBuilder(
-                listenable: Listenable.merge([db, player]),
-                builder: (context, _) => Column(
-                  children: [
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.topCenter,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 1160),
-                          child: Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: width >= 960
-                                  ? 36
-                                  : wide
-                                  ? 24
-                                  : 18,
-                            ),
-                            child: Column(
-                              children: [
-                                _header(wide),
-                                Expanded(child: _body()),
-                              ],
+        body: SafeArea(
+          bottom: wide || keyboard,
+          child: Row(
+            children: [
+              if (wide)
+                MusicSidebar(
+                  page: _page,
+                  selected: _section,
+                  sections: _sections,
+                  localPage: _collectionPage,
+                  onPage: _go,
+                  onServer: (section) => _go(2, section: section),
+                  onLocal: (index) => _go(2, localPage: index),
+                ),
+              Expanded(
+                key: const ValueKey('main'),
+                child: ListenableBuilder(
+                  listenable: Listenable.merge([db, player]),
+                  builder: (context, _) => Column(
+                    children: [
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 1160),
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: width >= 960
+                                    ? 36
+                                    : wide
+                                    ? 24
+                                    : 18,
+                              ),
+                              child: Column(
+                                children: [
+                                  _header(wide),
+                                  Expanded(child: _body()),
+                                ],
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                    if (db.importing)
-                      ValueListenableBuilder<double>(
-                        valueListenable: db.importProgress,
-                        builder: (context, value, _) => LinearProgressIndicator(
-                          value: value,
-                          semanticsLabel: '导入进度',
+                      if (db.importing)
+                        ValueListenableBuilder<double>(
+                          valueListenable: db.importProgress,
+                          builder: (context, value, _) =>
+                              LinearProgressIndicator(
+                                value: value,
+                                semanticsLabel: '导入进度',
+                              ),
                         ),
-                      ),
-                    if (player.current != null)
-                      MiniPlayer(player, db, gateway: widget.gateway),
-                  ],
+                      if (player.current != null)
+                        MiniPlayer(player, db, gateway: widget.gateway),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -271,6 +286,12 @@ class _ShellState extends State<Shell> {
             ),
             const SizedBox(width: 10),
           ],
+          if (_recent.isNotEmpty && (!home || directory))
+            IconButton(
+              tooltip: '在线播放记录',
+              icon: const Icon(Icons.history_rounded),
+              onPressed: () => _showHistory(online: true),
+            ),
           if (widget.onSwitch != null)
             Tooltip(
               message: '切换音乐服务',
@@ -333,6 +354,9 @@ class _ShellState extends State<Shell> {
     }
     if (_page == 0 && widget.gateway.server is WebDavClient) {
       return WebDavBrowser(
+        header: _savedOnline == null
+            ? null
+            : _resumeFeature(_savedOnline!, online: true),
         location: _dav,
         gateway: widget.gateway,
         player: player,
@@ -403,6 +427,46 @@ class _ShellState extends State<Shell> {
         ],
       );
     }
+    final current = player.current;
+    if (_page == 0 &&
+        widget.service?.kind == ServiceKind.meting &&
+        (_savedOnline != null ||
+            _recent.isNotEmpty ||
+            (current != null && widget.gateway.canAccess(current)))) {
+      return CustomScrollView(
+        key: const PageStorageKey('meting-history'),
+        slivers: [
+          if (_savedOnline case final saved?)
+            SliverToBoxAdapter(child: _resumeFeature(saved, online: true))
+          else if (current != null)
+            SliverToBoxAdapter(
+              child: ListeningFeature(
+                song: current,
+                gateway: widget.gateway,
+                caption: '当前曲目',
+                playing: player.playing,
+                action: player.error != null
+                    ? '重试'
+                    : player.playing
+                    ? '暂停'
+                    : '播放',
+                onPlay: player.toggle,
+              ),
+            ),
+          SliverToBoxAdapter(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => _go(1),
+                icon: const Icon(Icons.search_rounded),
+                label: const Text('搜索在线音乐'),
+              ),
+            ),
+          ),
+          if (_recent.isNotEmpty) _shelf(_recent, online: true),
+        ],
+      );
+    }
     if (db.tracks.isEmpty && _page == 0) {
       final local = widget.service?.kind == ServiceKind.local;
       return Welcome(
@@ -428,7 +492,9 @@ class _ShellState extends State<Shell> {
       return CustomScrollView(
         key: const PageStorageKey('server'),
         slivers: [
-          if (showSongs)
+          if (_savedOnline case final saved?)
+            SliverToBoxAdapter(child: _resumeFeature(saved, online: true))
+          else if (showSongs)
             SliverToBoxAdapter(child: _featuredRecommendation(songs)),
           if (_hasCatalog && !_wide)
             SliverToBoxAdapter(
@@ -442,9 +508,13 @@ class _ShellState extends State<Shell> {
                 ),
               ),
             ),
+          if (_recent.isNotEmpty) _shelf(_recent, online: true),
           SliverToBoxAdapter(
             child: Padding(
-              padding: EdgeInsets.only(top: _wide ? 18 : 4, bottom: 4),
+              padding: EdgeInsets.only(
+                top: _wide && _recent.isEmpty ? 18 : 4,
+                bottom: 4,
+              ),
               child: Wrap(
                 alignment: WrapAlignment.spaceBetween,
                 crossAxisAlignment: WrapCrossAlignment.center,
@@ -452,6 +522,12 @@ class _ShellState extends State<Shell> {
                   _sectionTitle('随机推荐'),
                   Wrap(
                     children: [
+                      if (widget.gateway.server is SubsonicClient)
+                        TextButton.icon(
+                          onPressed: _newestAlbums,
+                          icon: const Icon(Icons.album_outlined),
+                          label: const Text('最近添加'),
+                        ),
                       TextButton.icon(
                         icon: const Icon(Icons.refresh_rounded),
                         label: Text(error == null ? '换一批' : '重试'),
@@ -534,68 +610,130 @@ class _ShellState extends State<Shell> {
     );
   }
 
+  void _showHistory({required bool online}) =>
+      openListeningHistory(context, db, player, widget.gateway, online: online);
+
+  Widget _shelf(List<Track> songs, {required bool online}) =>
+      SliverToBoxAdapter(
+        child: RecentShelf(
+          songs: songs,
+          player: player,
+          gateway: widget.gateway,
+          open: () => _showHistory(online: online),
+        ),
+      );
+
+  void _newestAlbums() => Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (context) => DesktopPlaybackShortcuts(
+        player: player,
+        child: Scaffold(
+          appBar: AppBar(title: const Text('最近添加')),
+          body: SafeArea(
+            child: Column(
+              children: [
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: ServerCatalog(
+                      gateway: widget.gateway,
+                      library: db,
+                      player: player,
+                      artists: false,
+                      newest: true,
+                    ),
+                  ),
+                ),
+                ListenableBuilder(
+                  listenable: player,
+                  builder: (_, _) =>
+                      MiniPlayer(player, db, gateway: widget.gateway),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Widget _resumeFeature(PlaybackBookmark saved, {required bool online}) {
+    final active = player;
+    return ListeningFeature(
+      gateway: widget.gateway,
+      song: saved.tracks[saved.index],
+      caption: '上次播放',
+      action: '继续播放',
+      progress: [
+        if (saved.position > Duration.zero) '听到 ${clock(saved.position)}',
+        '${online ? '在线' : '离线'}队列 ${saved.tracks.length} 首',
+      ].join(' · '),
+      onPlay: () => active is RestorablePlayer
+          ? active.restore(saved)
+          : active.start(
+              saved.tracks,
+              saved.index,
+              initialPosition: saved.position,
+              initialRepeat: saved.repeat,
+            ),
+    );
+  }
+
   Widget _home() {
     final live = player.current != null;
     final saved = live ? null : db.bookmark;
-    final feature =
-        player.current ??
-        saved?.tracks[saved.index] ??
-        db.recent ??
-        db.tracks.first;
+    final feature = player.current ?? db.recent ?? db.tracks.first;
     final latest = db.tracks.take(8).toList();
-    final caption = live
-        ? '当前曲目'
-        : saved != null || db.recent != null
-        ? '上次播放'
-        : '新加入';
-
-    Future<void> play() {
-      if (live) return player.toggle();
-      if (saved != null) {
-        final active = player;
-        if (active is RestorablePlayer) return active.restore(saved);
-        return player.start(
-          saved.tracks,
-          saved.index,
-          initialPosition: saved.position,
-          initialRepeat: saved.repeat,
-        );
-      }
-      return player.start(
-        db.tracks,
-        db.tracks.indexWhere((t) => t.key == feature.key),
-      );
-    }
-
     return CustomScrollView(
       key: const PageStorageKey('home'),
       slivers: [
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.only(bottom: 16),
-            child: ListeningFeature(
-              gateway: widget.gateway,
-              song: feature,
-              caption: caption,
-              playing: player.playing,
-              action: player.error != null
-                  ? '重试'
-                  : player.playing
-                  ? '暂停'
-                  : saved != null
-                  ? '继续播放'
-                  : '播放',
-              progress: saved == null
-                  ? null
-                  : [
-                      if (saved.position > Duration.zero)
-                        '听到 ${clock(saved.position)}',
-                      '离线队列 ${saved.tracks.length} 首',
-                    ].join(' · '),
-              onPlay: play,
-            ),
+            padding: const EdgeInsets.only(bottom: 12),
+            child: saved != null
+                ? _resumeFeature(saved, online: false)
+                : ListeningFeature(
+                    gateway: widget.gateway,
+                    song: feature,
+                    caption: live
+                        ? '当前曲目'
+                        : db.recent != null
+                        ? '上次播放'
+                        : '新加入',
+                    playing: player.playing,
+                    action: player.error != null
+                        ? '重试'
+                        : player.playing
+                        ? '暂停'
+                        : '播放',
+                    onPlay: () => live
+                        ? player.toggle()
+                        : player.start(
+                            db.tracks,
+                            db.tracks.indexWhere((t) => t.key == feature.key),
+                          ),
+                  ),
           ),
         ),
+        SliverToBoxAdapter(
+          child: Wrap(
+            spacing: 12,
+            children: [
+              TextButton.icon(
+                icon: const Icon(Icons.album_outlined),
+                label: const Text('浏览专辑'),
+                onPressed: () =>
+                    openLocalAlbums(context, db, player, widget.gateway),
+              ),
+              TextButton.icon(
+                icon: const Icon(Icons.queue_music_rounded),
+                label: const Text('我的歌单'),
+                onPressed: () => _go(2, localPage: 3),
+              ),
+            ],
+          ),
+        ),
+        if (db.recentTracks.isNotEmpty) _shelf(db.recentTracks, online: false),
         SliverToBoxAdapter(
           child: Row(
             children: [

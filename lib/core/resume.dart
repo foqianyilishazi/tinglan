@@ -13,16 +13,29 @@ typedef PlaybackBookmark = ({
   ShuffleSnapshot? shuffle,
 });
 
-/// One offline bookmark per library. Only stable keys and positions cross
-/// launches. No paths, account credentials or temporary media URLs.
-class OfflineResume {
-  OfflineResume(this._db, this._available);
+/// Offline entries are stable keys. Online entries carry just enough metadata
+/// to rebuild a queue, and are checked against the new login during restore.
+class QueueResume {
+  QueueResume.offline(this._db, Map<String, Track> available)
+    : _prefix = '',
+      _encode = ((song) => available.containsKey(song.key) ? song.key : null),
+      _decode = ((key) => available[key]);
+
+  QueueResume.scoped(this._db, String scope, this._encode, this._decode)
+    : _prefix = 'history.$scope.';
 
   final Database _db;
-  final Map<String, Track> _available;
+  final String _prefix;
+  final Object? Function(Track) _encode;
+  final Track? Function(Object?) _decode;
+  List<String> get _names => [
+    '${_prefix}queue',
+    '${_prefix}cursor',
+    '${_prefix}shuffle',
+  ];
   List<Track>? _queue;
   List<int>? _order;
-  List<int> _offlineIndex = const [];
+  List<int> _savedIndex = const [];
   String? _cursor;
   PlaybackBookmark? _bookmark;
   bool _read = false;
@@ -37,14 +50,18 @@ class OfflineResume {
 
   PlaybackBookmark? _restore() {
     final rows = _db.select(
-      "SELECT name,value FROM settings WHERE name IN ('queue','cursor','shuffle')",
+      'SELECT name,value FROM settings WHERE name IN (?,?,?)',
+      _names,
     );
-    final values = {for (final row in rows) row['name']: row['value']};
+    final values = {
+      for (final row in rows)
+        (row['name'] as String).substring(_prefix.length): row['value'],
+    };
     if (values case {'queue': String queue, 'cursor': String cursor}) {
       try {
-        final keys = jsonDecode(queue);
+        final entries = jsonDecode(queue);
         final state = jsonDecode(cursor);
-        if (keys is! List) return null;
+        if (entries is! List) return null;
         if (state case {
           'key': String key,
           'ms': int ms,
@@ -52,6 +69,8 @@ class OfflineResume {
         }) {
           // Pre-0.1.2 bookmarks only stored a key. New ones identify the
           // exact queue occurrence even if other cached tracks disappear.
+          final decoded = entries.map(_decode).toList();
+          final keys = decoded.map((song) => song?.key).toList();
           final saved = state['index'];
           final position =
               saved is int &&
@@ -63,8 +82,7 @@ class OfflineResume {
           if (position < 0) return null;
           final tracks = <Track>[];
           final remap = <int>[];
-          for (final id in keys) {
-            final track = _available[id];
+          for (final track in decoded) {
             remap.add(track == null ? -1 : tracks.length);
             if (track != null) tracks.add(track);
           }
@@ -143,16 +161,16 @@ class OfflineResume {
   }) {
     if (index < 0 || index >= queue.length) return;
     final key = queue[index].key;
-    if (!_available.containsKey(key)) return;
+    if (_encode(queue[index]) == null) return;
     final order = shuffle?.indices;
     final changed = !identical(_queue, queue) || !identical(order, _order);
-    final keys = <String>[];
-    final remap = changed ? <int>[] : _offlineIndex;
+    final entries = <Object>[];
+    final remap = changed ? <int>[] : _savedIndex;
     if (changed) {
       for (final track in queue) {
-        final offline = _available.containsKey(track.key);
-        remap.add(offline ? keys.length : -1);
-        if (offline) keys.add(track.key);
+        final entry = _encode(track);
+        remap.add(entry == null ? -1 : entries.length);
+        if (entry != null) entries.add(entry);
       }
     }
     final cursor = jsonEncode({
@@ -170,15 +188,20 @@ class OfflineResume {
               for (final i in order)
                 if (remap[i] >= 0) remap[i],
             ];
-      _db.execute(
-        "INSERT OR REPLACE INTO settings VALUES('queue',?),('cursor',?),('shuffle',?)",
-        [jsonEncode(keys), cursor, jsonEncode(mapped)],
-      );
+      _db.execute('INSERT OR REPLACE INTO settings VALUES(?,?),(?,?),(?,?)', [
+        _names[0],
+        jsonEncode(entries),
+        _names[1],
+        cursor,
+        _names[2],
+        jsonEncode(mapped),
+      ]);
       _queue = queue;
       _order = order;
-      _offlineIndex = remap;
+      _savedIndex = remap;
     } else if (_cursor != cursor) {
-      _db.execute("INSERT OR REPLACE INTO settings VALUES('cursor',?)", [
+      _db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', [
+        _names[1],
         cursor,
       ]);
     } else {
@@ -189,12 +212,10 @@ class OfflineResume {
   }
 
   void clear() {
-    _db.execute(
-      "DELETE FROM settings WHERE name IN ('queue','cursor','shuffle')",
-    );
+    _db.execute('DELETE FROM settings WHERE name IN (?,?,?)', _names);
     _queue = null;
     _order = null;
-    _offlineIndex = const [];
+    _savedIndex = const [];
     _cursor = null;
     _bookmark = null;
     _read = true;

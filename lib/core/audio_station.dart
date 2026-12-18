@@ -43,12 +43,14 @@ class AudioStationClient extends LibraryServer {
     if (username.trim().isEmpty || password.isEmpty) {
       throw const MusicError('请填写 DSM 用户名和密码');
     }
-    _prefix = '${serverScope(_root, username.trim())}:';
+    accountScope = serverScope(_root, username.trim());
   }
 
   final ServerHttp _http;
   final Uri _root;
-  late final String _prefix;
+  @override
+  late final String accountScope;
+  String get _prefix => '$accountScope:';
   final Map<String, String> _login;
   final _endpoints = <String, ({String path, int version})>{};
   Map<String, String> _headers = const {};

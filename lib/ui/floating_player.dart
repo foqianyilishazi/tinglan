@@ -7,10 +7,12 @@ class _DockableMini extends StatefulWidget {
     required this.player,
     required this.dock,
     required this.title,
+    required this.volume,
   });
   final Player player;
   final Widget Function(VoidCallback detach) dock;
   final Widget title;
+  final Widget? volume;
 
   @override
   State<_DockableMini> createState() => _DockableMiniState();
@@ -54,7 +56,7 @@ class _DockableMiniState extends State<_DockableMini> {
             onPanUpdate: (event) => _drag(box.biggest, event.delta),
             child: Container(
               key: _barKey,
-              width: 468,
+              width: widget.volume == null ? 468 : 516,
               decoration: _glass(context),
               padding: const EdgeInsets.all(8),
               child: Material(
@@ -79,6 +81,7 @@ class _DockableMiniState extends State<_DockableMini> {
                     _Skip(widget.player, forward: false),
                     _PlayButton(widget.player),
                     _Skip(widget.player, forward: true),
+                    ?widget.volume,
                     IconButton(
                       tooltip: '停靠到底栏',
                       icon: const Icon(Icons.vertical_align_bottom_rounded),

@@ -65,6 +65,8 @@ class WebDavClient extends MusicServer {
   final Uri base;
   final ServerHttp _http;
   late final String _scope;
+  @override
+  String get accountScope => _scope;
   late final Map<String, String> _headers;
   WebDavListing? _initial;
 

@@ -23,7 +23,11 @@ Future<Widget> _preparePlayer() async {
       services.resolve,
       headers: services.streamHeaders,
     );
-    PlaybackHistory(player, library);
+    PlaybackHistory(
+      player,
+      library,
+      currentHistory: () => services.current?.gateway.history,
+    );
     return ServiceHome(
       services: services,
       player: player,

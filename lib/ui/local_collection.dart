@@ -20,6 +20,30 @@ enum _View {
   final IconData icon;
 }
 
+void openListeningHistory(
+  BuildContext context,
+  Library library,
+  Player player,
+  Gateway gateway, {
+  required bool online,
+}) => Navigator.of(context).push(
+  MaterialPageRoute<void>(
+    builder: (_) =>
+        _LocalPage(library, player, gateway, _View.recent, online: online),
+  ),
+);
+
+void openLocalAlbums(
+  BuildContext context,
+  Library library,
+  Player player,
+  Gateway gateway,
+) => Navigator.of(context).push(
+  MaterialPageRoute<void>(
+    builder: (_) => _LocalPage(library, player, gateway, _View.albums),
+  ),
+);
+
 class LocalCollectionLinks extends StatelessWidget {
   const LocalCollectionLinks(
     this.library,
@@ -106,10 +130,12 @@ class _LocalPage extends StatefulWidget {
     this.gateway,
     this.view, {
     this.selection,
+    this.online = false,
   });
   final Library library;
   final Player player;
   final Gateway gateway;
+  final bool online;
   final _View view;
   final _Group? selection;
 
@@ -135,7 +161,9 @@ class _LocalPageState extends State<_LocalPage> {
   // favorites or playback must not sort a large library again.
   void _refresh() {
     if (recent) {
-      _songs = db.recentTracks;
+      _songs = widget.online
+          ? widget.gateway.history?.recent ?? const []
+          : db.recentTracks;
       return;
     }
     if (identical(_indexed, db.tracks)) return;
@@ -164,7 +192,11 @@ class _LocalPageState extends State<_LocalPage> {
       builder: (context) => AlertDialog(
         scrollable: true,
         title: const Text('清空最近播放？'),
-        content: const Text('只清除本机的播放历史，保留歌曲、收藏和续播进度。'),
+        content: Text(
+          widget.online
+              ? '只清除本机当前账号的在线播放记录，保留续播进度。'
+              : '只清除本机的播放历史，保留歌曲、收藏和续播进度。',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -177,7 +209,12 @@ class _LocalPageState extends State<_LocalPage> {
         ],
       ),
     );
-    if (confirmed == true && mounted) db.clearRecentTracks();
+    if (confirmed != true || !mounted) return;
+    if (widget.online) {
+      widget.gateway.history?.clearRecent();
+    } else {
+      db.clearRecentTracks();
+    }
   }
 
   void _open(Track track) => Navigator.of(context).push(
@@ -236,7 +273,9 @@ class _LocalPageState extends State<_LocalPage> {
               child: Padding(
                 padding: const EdgeInsets.only(top: 8, bottom: 16),
                 child: Text(
-                  '仅显示本机可播放的本地音乐和已缓存歌曲。',
+                  widget.online
+                      ? '当前账号在这台设备上最近听过的 50 首在线歌曲。'
+                      : '仅显示本机可播放的本地音乐和已缓存歌曲。',
                   style: context.type.bodySmall,
                 ),
               ),

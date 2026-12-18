@@ -4,7 +4,7 @@ import '../core/library.dart';
 import '../core/track.dart';
 import '../core/subsonic.dart';
 import '../playback/player.dart';
-import 'playlist_sort.dart';
+import 'playlist_filter.dart';
 import 'style.dart';
 
 part 'server_actions.dart';
@@ -590,43 +590,24 @@ class _PlaylistPage extends StatelessWidget {
                         hasScrollBody: false,
                         child: Center(child: Text('在歌曲的更多菜单中加入歌曲。')),
                       )
-                    else ...[
-                      SliverToBoxAdapter(
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: TextButton.icon(
-                                  onPressed: () => player.start(songs, 0),
-                                  icon: const Icon(
-                                    Icons.play_circle_fill_rounded,
-                                  ),
-                                  label: Text('播放全部 · ${songs.length} 首'),
-                                ),
-                              ),
-                            ),
-                            PlaylistSortButton(
-                              order: order,
-                              songs: songs,
-                              local: true,
-                              onChanged: (mode) =>
-                                  library.setPlaylistOrder(id, mode),
-                            ),
-                          ],
+                    else
+                      PlaylistFilter(
+                        ordered: songs,
+                        order: order,
+                        local: true,
+                        onSort: (mode) => library.setPlaylistOrder(id, mode),
+                        play: (visible) => player.start(visible, 0),
+                        rows: (visible) => ListenableBuilder(
+                          listenable: player,
+                          builder: (_, _) => Songs(
+                            visible,
+                            player,
+                            library: library,
+                            gateway: gateway,
+                            playlistId: id,
+                          ),
                         ),
                       ),
-                      ListenableBuilder(
-                        listenable: player,
-                        builder: (_, _) => Songs(
-                          songs,
-                          player,
-                          library: library,
-                          gateway: gateway,
-                          playlistId: id,
-                        ),
-                      ),
-                    ],
                   ],
                 ),
               ),

@@ -71,6 +71,7 @@ Future<_Player> _launch(
   WidgetTester tester,
   SubsonicClient client, {
   bool artists = false,
+  bool newest = false,
 }) async {
   final directory = Directory.systemTemp.createTempSync(
     'openm-server-catalog-',
@@ -94,6 +95,7 @@ Future<_Player> _launch(
             library: library,
             player: player,
             artists: artists,
+            newest: newest,
           ),
         ),
       ),
@@ -151,6 +153,105 @@ void main() {
     await expectLater(index.loadAlbums(refresh: true), invalid);
     expect(index.albums.length, 99);
     expect(offsets, ['0', '100', '100', '0']);
+  });
+
+  test('最近添加与按名称排序各自合并请求、分页和刷新，直接采用服务器顺序', () async {
+    final requests = <String>[];
+    var denied = false;
+    final client = _client((request) async {
+      expect(request.url.path, '/music/rest/getAlbumList2.view');
+      final params = request.url.queryParameters;
+      final type = params['type'];
+      final offset = params['offset'];
+      requests.add('$type:$offset');
+      if (denied) return _ok(_denied);
+      return _ok({
+        'albumList2': {
+          'album': [
+            if (type == 'alphabeticalByName')
+              _album
+            else if (offset == '0') ...[
+              {'id': 'archive', 'name': 'Z', 'year': 1980},
+              _album,
+              for (var i = 2; i < 100; i++) {'id': i, 'name': '专辑$i'},
+            ] else ...[
+              {'id': 99, 'name': '重复'},
+              {'id': 'last', 'name': 'A'},
+            ],
+          ],
+        },
+      });
+    });
+    final catalog = client.catalog;
+    expect(requests, isEmpty);
+    await Future.wait([
+      catalog.loadAlbums(),
+      catalog.loadAlbums(newest: true),
+      catalog.loadAlbums(newest: true),
+    ]);
+    expect(requests, unorderedEquals(['alphabeticalByName:0', 'newest:0']));
+    expect(catalog.albums.single.name, '归航');
+    expect(catalog.hasMore, isFalse);
+    expect(catalog.newestAlbums.take(2).map((a) => a.name), ['Z', '归航']);
+    expect(catalog.hasMoreNewest, isTrue);
+    await catalog.loadAlbums(newest: true, next: true);
+    expect(requests.last, 'newest:100');
+    expect(catalog.newestAlbums, hasLength(101));
+    expect(catalog.newestAlbums.last.name, 'A');
+    expect(catalog.hasMoreNewest, isFalse);
+    denied = true;
+    await expectLater(catalog.loadAlbums(newest: true, refresh: true), invalid);
+    expect(requests.last, 'newest:0');
+    expect(catalog.newestAlbums, hasLength(101));
+    expect(catalog.albums.single.name, '归航');
+  });
+
+  testWidgets('最近添加不复用按名列表，空状态刷新后可进入专辑、播放并返回', (tester) async {
+    var requests = 0;
+    final client = _client((request) async {
+      if (request.url.path.endsWith('getAlbum.view')) {
+        expect(request.url.queryParameters['id'], _album['id']);
+        return _ok({
+          'album': {..._album, 'song': _songs},
+        });
+      }
+      expect(request.url.path, '/music/rest/getAlbumList2.view');
+      if (request.url.queryParameters['type'] == 'alphabeticalByName') {
+        return _ok({
+          'albumList2': {
+            'album': [
+              {'id': 'other', 'name': '旧列表'},
+            ],
+          },
+        });
+      }
+      expect(request.url.queryParameters['type'], 'newest');
+      requests++;
+      return _ok({
+        'albumList2': {
+          if (requests > 1) 'album': [_album],
+        },
+      });
+    });
+    await client.catalog.loadAlbums();
+    expect(requests, 0);
+    final player = await _launch(tester, client, newest: true);
+    expect(find.text('最近添加的专辑'), findsOneWidget);
+    expect(find.text('暂无最近添加的专辑'), findsOneWidget);
+    expect(find.text('旧列表'), findsNothing);
+    await tester.tap(find.byTooltip('刷新专辑'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('归航'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('播放全部 · 3 首'));
+    expect(player.tracks.map((t) => t.title), ['朝阳', '午后', '暮色']);
+    await tester.tap(find.byTooltip('返回专辑列表'));
+    await tester.pumpAndSettle();
+    expect(find.text('最近添加的专辑'), findsOneWidget);
+    expect(find.text('归航'), findsOneWidget);
+    expect(find.text('旧列表'), findsNothing);
+    expect(requests, 2);
+    expect(tester.takeException(), isNull);
   });
 
   test('艺术家索引去重，损坏的刷新响应不能把缓存当作空列表覆盖', () async {

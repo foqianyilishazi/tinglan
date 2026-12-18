@@ -60,10 +60,18 @@ abstract interface class PagedPlayer implements Player {
   Future<void> startPaged(SongPages pages, int index);
 }
 
+/// Application gain, independent of system output volume and the queue.
+abstract interface class VolumePlayer implements Player {
+  double get volume;
+  Stream<double> get volumeStream;
+  Future<void> setVolume(double value);
+  Future<void> toggleMute();
+}
+
 /// The queue belongs to the handler. Only the selected URI reaches just_audio.
 final class PlaybackHandler extends BaseAudioHandler
     with ChangeNotifier
-    implements QueuePlayer, RestorablePlayer, PagedPlayer {
+    implements QueuePlayer, RestorablePlayer, PagedPlayer, VolumePlayer {
   PlaybackHandler(
     this._audio,
     this._resolve, {
@@ -85,6 +93,23 @@ final class PlaybackHandler extends BaseAudioHandler
   }
 
   final AudioPlayer _audio;
+  double _beforeMute = 1;
+  @override
+  double get volume => _audio.volume;
+  @override
+  Stream<double> get volumeStream => _audio.volumeStream;
+  @override
+  Future<void> setVolume(double value) async {
+    if (!value.isFinite) return;
+    final level = value.clamp(0.0, 1.0);
+    if (level == volume) return;
+    if (level == 0 && volume > 0) _beforeMute = volume;
+    await _audio.setVolume(level);
+  }
+
+  @override
+  Future<void> toggleMute() => setVolume(volume == 0 ? _beforeMute : 0);
+
   final StreamHeaders? _headers;
   ProtectedAudio? _protected;
 

@@ -33,6 +33,8 @@ class PlexClient extends LibraryServer {
   void close() => _http.close();
 
   late final _scope = serverScope(_root, _token);
+  @override
+  String get accountScope => _scope;
   static final _number = RegExp(r'^[0-9]{1,20}$');
   static const _invalid = MusicError('未收到有效的 Plex 曲库数据，请填写媒体服务器地址');
 

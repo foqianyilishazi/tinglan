@@ -5,15 +5,17 @@ import 'package:flutter/widgets.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import '../core/library.dart';
+import '../core/online_history.dart';
 import 'src/handler.dart';
 
 /// App-scoped, like the audio service. No subscription to the slider clock.
 class PlaybackHistory with WidgetsBindingObserver {
-  PlaybackHistory(this._player, this._library) {
+  PlaybackHistory(this._player, this._library, {this.currentHistory}) {
     WidgetsBinding.instance.addObserver(this);
     _player.onUpdate = _onUpdate;
   }
 
+  final OnlineHistory? Function()? currentHistory;
   final PlaybackHandler _player;
   final Library _library;
   Timer? _timer;
@@ -24,7 +26,13 @@ class PlaybackHistory with WidgetsBindingObserver {
       _marked = null;
     }
     if (update == PlaybackUpdate.cleared) {
-      _write(_library.clearPlayback);
+      _timer?.cancel();
+      _timer = null;
+      final active = currentHistory?.call();
+      final track = _player.current;
+      if (track == null) return;
+      if (active != null && active.accepts(track)) _write(active.clearResume);
+      if (_library.hasOfflineCopy(track)) _write(_library.clearPlayback);
       return;
     }
     final state = _player.playbackState.value;
@@ -45,15 +53,25 @@ class PlaybackHistory with WidgetsBindingObserver {
     if (track == null || (!ended && state != AudioProcessingState.ready)) {
       return;
     }
+    final online = currentHistory?.call();
+    final position = ended ? Duration.zero : _player.position;
     _write(() {
       if (_player.playing && !ended && _marked != track.key) {
+        online?.markPlayed(track);
         _library.markPlayed(track);
         _marked = track.key;
       }
+      online?.resume.save(
+        _player.tracks,
+        _player.index,
+        position,
+        _player.repeat,
+        shuffle: _player.shuffleSnapshot,
+      );
       _library.savePlayback(
         _player.tracks,
         _player.index,
-        ended ? Duration.zero : _player.position,
+        position,
         _player.repeat,
         shuffle: _player.shuffleSnapshot,
       );

@@ -132,6 +132,54 @@ void main() {
     }
   });
 
+  test('成功播放才记录在线历史，退出保留进度，清空队列不抹掉独立离线书签', () async {
+    final home = Directory.systemTemp.createTempSync('openm-online-');
+    addTearDown(() => home.deleteSync(recursive: true));
+    final db = Library.open(home);
+    addTearDown(db.dispose);
+    const offline = Track(
+      id: 'cached',
+      title: 'cached',
+      artist: 'A',
+      source: MusicSource.kugou,
+    );
+    db.cacheTrack(
+      offline,
+      (File(db.cachePath(offline))..writeAsBytesSync([1])).path,
+    );
+    db.savePlayback([offline], 0, minute, RepeatMode.one);
+    final online = db.openHistory(
+      'session',
+      (song) => song.source == MusicSource.netease,
+    );
+    final observer = PlaybackHistory(handler, db, currentHistory: () => online);
+    addTearDown(observer.dispose);
+    resolve = (_) async => throw const MusicError('音源暂不可用');
+    await handler.start(songs, 1);
+    await flush();
+    expect(online.recent, isEmpty);
+    expect(online.resume.read(), isNull);
+    resolve = (track) async => source(track);
+    await handler.play();
+    await flush();
+    audio.tick(const Duration(seconds: 23));
+    await handler.endSession();
+    expect(handler.current, isNull);
+    final saved = online.resume.read()!;
+    expect(saved.tracks.single.key, remote.key);
+    expect(saved.position.inSeconds, 23);
+    expect(online.recent.single.key, remote.key);
+    await handler.restore(saved);
+    await flush();
+    expect(handler.current?.key, remote.key);
+    await handler.stop();
+    expect(online.resume.read(), isNull);
+    expect(online.recent.single.key, remote.key);
+    expect(db.bookmark!.position, minute);
+    await handler.stop();
+    expect(db.bookmark!.position, minute);
+  });
+
   test('加载错误不抹掉有效记录，正常播完末曲从零开始', () async {
     final home = Directory.systemTemp.createTempSync('openm-complete-');
     addTearDown(() => home.deleteSync(recursive: true));

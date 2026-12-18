@@ -7,6 +7,7 @@ import '../core/song_pages.dart';
 import '../core/music_server.dart';
 import '../core/track.dart';
 import '../playback/player.dart';
+import 'playlist_filter.dart';
 import 'settings.dart';
 import 'style.dart';
 import 'server_library.dart';
@@ -79,13 +80,20 @@ class _SearchPageState extends State<SearchPage> {
 
   void _submit() {
     FocusScope.of(context).unfocus();
-    if (_local ||
-        _query.isEmpty ||
-        !widget.gateway.configured ||
+    if (_query.isEmpty ||
+        (!_local && !widget.gateway.configured) ||
         _request != null ||
         _pages != null) {
       return;
     }
+    if (widget.gateway.historyScope case final scope?) {
+      try {
+        widget.library.rememberSearch(scope, _source, _query);
+      } catch (_) {
+        notice(context, '未能保存搜索历史，本次搜索不受影响');
+      }
+    }
+    if (_local) return;
     setState(() {
       final client = widget.gateway.server;
       if (client is LibraryServer) {
@@ -94,6 +102,38 @@ class _SearchPageState extends State<SearchPage> {
         _request = widget.gateway.search(_source, _query);
       }
     });
+  }
+
+  Future<void> _clearHistory(String scope, {String? term}) async {
+    final source = _source;
+    if (term == null) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: const Text('清空搜索历史？'),
+          content: Text('仅删除当前服务下「${_label(source)}」的搜索历史。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('确认清空'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    if (scope != widget.gateway.historyScope || source != _source) return;
+    try {
+      widget.library.clearSearchHistory(scope, source, term: term);
+      setState(() {});
+    } catch (_) {
+      notice(context, '未能删除搜索历史，请重试');
+    }
   }
 
   @override
@@ -178,6 +218,8 @@ class _SearchPageState extends State<SearchPage> {
               ),
             ),
           ),
+        if (_query.isEmpty)
+          if (widget.gateway.historyScope case final scope?) _history(scope),
         if (_local)
           _localResults()
         else if (!widget.gateway.configured)
@@ -237,19 +279,58 @@ class _SearchPageState extends State<SearchPage> {
   Widget _localResults() {
     final songs = widget.library.tracks;
     if (songs.isEmpty) return _message('音乐库还是空的，请先导入本地音乐。');
-    final query = _query.toLowerCase();
-    return _results(
-      query.isEmpty
-          ? songs
-          : songs
-                .where(
-                  (song) => [
-                    song.title,
-                    song.artist,
-                    song.album,
-                  ].any((part) => part.toLowerCase().contains(query)),
-                )
-                .toList(),
+    return _results(filterTracks(songs, _query));
+  }
+
+  Widget _history(String scope) {
+    final history = widget.library.searchHistory(scope, _source);
+    if (history.isEmpty) return const SliverToBoxAdapter();
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '搜索历史',
+                    style: context.type.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => _clearHistory(scope),
+                  child: const Text('清空'),
+                ),
+              ],
+            ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final term in history)
+                  InputChip(
+                    label: Text(
+                      term,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onPressed: () => _prefill(term),
+                    onDeleted: () => _clearHistory(scope, term: term),
+                    deleteButtonTooltipMessage: '删除「$term」',
+                    deleteIcon: const Icon(Icons.close_rounded, size: 18),
+                    backgroundColor: context.colors.surfaceContainerHigh,
+                    side: BorderSide.none,
+                    shape: const StadiumBorder(),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 

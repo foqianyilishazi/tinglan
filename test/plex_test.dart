@@ -212,6 +212,9 @@ void main() {
         db.dispose();
         dir.deleteSync(recursive: true);
       });
+      final image = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      );
       final identifiers = <String>{};
       final searched = <String>[];
       final services = ClientConnections(
@@ -245,9 +248,9 @@ void main() {
               return _response(_detail(_part));
             case '/pms/library/metadata/123/thumb':
               return http.Response.bytes(
-                [1, 2],
+                image,
                 200,
-                headers: {'content-type': 'image/jpeg'},
+                headers: {'content-type': 'image/png'},
               );
             case '/pms$_part':
               return http.Response.bytes(
@@ -274,7 +277,7 @@ void main() {
       expect(track.duration, const Duration(milliseconds: 152100));
       expect(track.key, isNot(contains('fixture-only')));
       expect((await gateway.server!.randomSongs()).single.key, track.key);
-      expect(await gateway.artwork(track), [1, 2]);
+      expect(await gateway.artwork(track), image);
       final uri = (await services.resolve(track)).uri;
       expect(uri.toString(), '$_base$_part');
       expect(

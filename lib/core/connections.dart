@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:http/http.dart' as http;
 
 import 'audio_station.dart';
@@ -42,7 +44,11 @@ class ClientConnections {
         throw const MusicError('无法删除已存登录，请解锁设备后重试');
       }
     }
-    library.forgetProfile(profile);
+    try {
+      library.forgetProfile(profile);
+    } on FileSystemException {
+      throw const MusicError('无法清除封面缓存，请检查本机存储权限后重试');
+    }
   }
 
   /// Called on entry, never while testing. A login from a different server
@@ -137,6 +143,8 @@ class ClientConnections {
       () => address,
       client: _client,
       cachedPath: library.cachedPath,
+      artworkCache: library.artworkCache,
+      historyScope: profile.kind == ServiceKind.local ? profile.key : null,
       server: server,
       serverSource: profile.kind.serverSource ?? MusicSource.subsonic,
       meting: meting,
@@ -167,8 +175,22 @@ class ClientConnections {
   }
 
   void enter(MusicConnection connection) {
+    final gateway = connection.gateway;
+    final profile = connection.profile;
     try {
-      library.rememberService(connection.profile, startup: connection.startup);
+      // Use the identity the adapter actually authenticated, not the form
+      // text. Two logins can share a username, or use aliases for one ID.
+      final account =
+          gateway.server?.accountScope ?? gateway.meting?.accountScope;
+      final scope = account == null ? profile.key : '${profile.key}:$account';
+      library.rememberService(
+        connection.profile,
+        startup: connection.startup,
+        historyScope: scope,
+      );
+      if (profile.kind != ServiceKind.local) {
+        gateway.history ??= library.openHistory(scope, gateway.canAccess);
+      }
     } catch (_) {
       if (!identical(_current?.gateway, connection.gateway)) {
         connection.gateway.close();

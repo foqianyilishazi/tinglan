@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import 'music_server.dart' show serverScope;
 import 'native.dart';
 import 'track.dart';
 
@@ -54,6 +55,7 @@ final class MetingClient {
   }
 
   final Uri endpoint;
+  String get accountScope => serverScope(endpoint, _token);
   String _token;
   final http.Client Function() _client;
   final _pending = <http.Client>{};

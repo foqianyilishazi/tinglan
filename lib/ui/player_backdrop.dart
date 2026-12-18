@@ -78,11 +78,17 @@ class _PlayerBackdropState extends State<PlayerBackdrop> {
   Widget build(BuildContext context) {
     final base = context.colors.surface;
     final solid = MediaQuery.highContrastOf(context);
+    final dark = context.colors.brightness == Brightness.dark;
+    final duration = solid || MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 580);
+    final wide = MediaQuery.sizeOf(context).width >= 680;
+    final glow = _colors[1];
+    // Put the strongest light behind the cover, not under the lyrics.
+    // No continuously animated filter or full-resolution background bitmap.
     return AnimatedContainer(
       curve: Curves.easeOutCubic,
-      duration: solid || MediaQuery.disableAnimationsOf(context)
-          ? Duration.zero
-          : const Duration(milliseconds: 580),
+      duration: duration,
       decoration: BoxDecoration(
         color: base,
         gradient: solid
@@ -91,15 +97,33 @@ class _PlayerBackdropState extends State<PlayerBackdrop> {
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
                 colors: [
-                  Color.lerp(base, _colors[0], .18)!,
-                  Color.lerp(base, _colors[1], .13)!,
+                  Color.lerp(base, _colors[0], dark ? .32 : .17)!,
+                  Color.lerp(base, _colors[1], .06)!,
                   base,
-                  Color.lerp(base, _colors[2], .10)!,
+                  Color.lerp(base, _colors[2], dark ? .12 : .24)!,
                 ],
                 stops: const [0, .35, .7, 1],
               ),
       ),
-      child: widget.child,
+      child: AnimatedContainer(
+        curve: Curves.easeOutCubic,
+        duration: duration,
+        decoration: BoxDecoration(
+          gradient: solid
+              ? null
+              : RadialGradient(
+                  center: wide
+                      ? const Alignment(-.48, .04)
+                      : const Alignment(0, -.44),
+                  radius: .8,
+                  colors: [
+                    glow.withValues(alpha: dark ? .32 : .24),
+                    glow.withValues(alpha: 0),
+                  ],
+                ),
+        ),
+        child: widget.child,
+      ),
     );
   }
 }

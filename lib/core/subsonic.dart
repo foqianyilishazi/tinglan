@@ -43,6 +43,8 @@ class SubsonicClient extends LibraryServer {
   final Duration timeout;
   final _random = Random.secure();
   late final String scope = serverScope(base, username);
+  @override
+  String get accountScope => scope;
   late final SubsonicCatalog catalog = SubsonicCatalog._(this);
 
   final starsRevision = ValueNotifier(0);

@@ -47,6 +47,8 @@ final class MediaBrowserClient extends LibraryServer {
   String? _userId;
   String? _token;
   String? _scope;
+  @override
+  String get accountScope => _scope ?? (throw const MusicError('请先连接音乐服务器'));
   MusicSource get _source => _emby ? MusicSource.emby : MusicSource.jellyfin;
 
   @override

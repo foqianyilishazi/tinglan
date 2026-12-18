@@ -10,6 +10,7 @@ import '../core/library.dart';
 import '../core/lyrics.dart';
 import '../core/track.dart';
 import '../playback/player.dart';
+import 'desktop_controls.dart';
 import 'playback_queue.dart';
 import 'player_backdrop.dart';
 import 'sleep_timer.dart';
@@ -78,7 +79,10 @@ class MiniPlayer extends StatelessWidget {
     void expand() => Navigator.of(context).push(
       MaterialPageRoute<void>(
         fullscreenDialog: true,
-        builder: (_) => _NowPlaying(player, library, gateway),
+        builder: (_) => DesktopPlaybackShortcuts(
+          player: player,
+          child: _NowPlaying(player, library, gateway),
+        ),
       ),
     );
     Widget title() => Semantics(
@@ -90,6 +94,11 @@ class MiniPlayer extends StatelessWidget {
         child: _trackInfo(track, message, wide),
       ),
     );
+    final desktop = isDesktopPlayer(context);
+    final audio = player;
+    final volume = desktop && audio is VolumePlayer
+        ? DesktopVolumeButton(audio)
+        : null;
     Widget dock([VoidCallback? float]) => Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1160),
@@ -114,7 +123,7 @@ class MiniPlayer extends StatelessWidget {
                         onPressed: float,
                       );
                 if (wide && box.maxWidth >= 464) {
-                  return _wideDock(box.maxWidth, title(), detach);
+                  return _wideDock(box.maxWidth, title(), detach, volume);
                 }
                 return Row(
                   children: [
@@ -124,6 +133,7 @@ class MiniPlayer extends StatelessWidget {
                     if (box.maxWidth >= 480) _Skip(player, forward: false),
                     _PlayButton(player),
                     if (box.maxWidth >= 330) _Skip(player, forward: true),
+                    if (box.maxWidth >= 420) ?volume,
                     QueueButton(player, gateway),
                   ],
                 );
@@ -133,21 +143,21 @@ class MiniPlayer extends StatelessWidget {
         ),
       ),
     );
-    final desktop = switch (Theme.of(context).platform) {
-      TargetPlatform.macOS ||
-      TargetPlatform.windows ||
-      TargetPlatform.linux => true,
-      _ => false,
-    };
     if (!desktop || !wide) return dock();
-    return _DockableMini(player: player, dock: dock, title: title());
+    return _DockableMini(
+      player: player,
+      dock: dock,
+      title: title(),
+      volume: volume,
+    );
   }
 
-  Widget _wideDock(double width, Widget title, Widget? detach) {
+  Widget _wideDock(double width, Widget title, Widget? detach, Widget? volume) {
     // Symmetric sides keep play/pause fixed when changing track or mode.
-    // Reserve three 48px targets and a narrow divider on the trailing side.
+    // Reserve three or four 48px targets and a narrow trailing divider.
     final divider = width >= 560 ? 20.0 : 8.0;
-    final side = 3 * 48 + divider;
+    final showVolume = volume != null && width >= 584;
+    final side = (showVolume ? 4 : 3) * 48 + divider;
     final center = math.min(width - 2 * side, math.min(width * .42, 400.0));
     final duration = player.duration;
     return Row(
@@ -182,6 +192,7 @@ class MiniPlayer extends StatelessWidget {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
+              if (showVolume) volume,
               _ModeButton(player),
               QueueButton(player, gateway),
               if (detach != null) ...[
@@ -331,6 +342,11 @@ class _NowPlayingState extends State<_NowPlaying> {
               onPressed: () => Navigator.pop(context),
             ),
             actions: [
+              if (_immersive &&
+                  player is VolumePlayer &&
+                  isDesktopPlayer(context) &&
+                  MediaQuery.sizeOf(context).width >= 520)
+                DesktopVolumeButton(player),
               if (song != null)
                 IconButton(
                   tooltip: _immersive ? '退出沉浸歌词' : '沉浸歌词',
@@ -367,12 +383,17 @@ class _NowPlayingState extends State<_NowPlaying> {
                         final wide =
                             box.maxWidth >= 680 ||
                             (box.maxWidth >= 520 && box.maxHeight < 400);
-                        final compact = box.maxHeight < 540;
+                        final largeText =
+                            MediaQuery.textScalerOf(context).scale(16) > 23;
+                        final compact = box.maxHeight < 540 || largeText;
                         final inset = box.maxWidth < 360 || compact
                             ? 16.0
                             : 28.0;
-                        final width = math.min(980.0, box.maxWidth - 2 * inset);
-                        final gap = wide && width >= 710 ? 64.0 : 24.0;
+                        final width = math.min(
+                          1024.0,
+                          box.maxWidth - 2 * inset,
+                        );
+                        final gap = wide && width >= 710 ? width * .084 : 24.0;
                         // Leave enough room for five 48dp touch targets and
                         // the larger central play button in landscape.
                         final artWidth = wide
@@ -380,12 +401,15 @@ class _NowPlayingState extends State<_NowPlaying> {
                                 math.min(width * .46, width - gap - 264),
                                 box.maxHeight - 32,
                               )
-                            : math.min(width * .94, box.maxHeight * .46);
+                            : math.min(
+                                width * .96,
+                                box.maxHeight - (largeText ? 390 : 302),
+                              );
                         final art = _AlbumArt(
                           track: song,
                           gateway: gateway,
                           playing: player.playing,
-                          size: artWidth.clamp(96.0, 440.0),
+                          size: artWidth.clamp(96.0, 460.0),
                         );
                         final controls = _Controls(
                           player,
@@ -393,6 +417,7 @@ class _NowPlayingState extends State<_NowPlaying> {
                           library,
                           gateway,
                           lyrics,
+                          compact: compact,
                         );
                         return Center(
                           child: SingleChildScrollView(
@@ -402,7 +427,7 @@ class _NowPlayingState extends State<_NowPlaying> {
                             ),
                             child: ConstrainedBox(
                               constraints: BoxConstraints(
-                                maxWidth: wide ? 980 : 440,
+                                maxWidth: wide ? 1024 : 460,
                               ),
                               child: wide
                                   ? Row(
@@ -415,7 +440,7 @@ class _NowPlayingState extends State<_NowPlaying> {
                                   : Column(
                                       children: [
                                         art,
-                                        SizedBox(height: compact ? 18 : 32),
+                                        SizedBox(height: compact ? 16 : 34),
                                         controls,
                                       ],
                                     ),
@@ -447,34 +472,60 @@ class _AlbumArt extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(size * .075);
+    final radius = BorderRadius.circular(math.max(22.0, size * .072));
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final solid = MediaQuery.highContrastOf(context);
+    final duration = reducedMotion
+        ? Duration.zero
+        : const Duration(milliseconds: 320);
+    final cover = Cover(
+      track,
+      key: ValueKey(track.key),
+      gateway: gateway,
+      size: size,
+    );
     return AnimatedScale(
-      duration: reducedMotion
-          ? Duration.zero
-          : const Duration(milliseconds: 280),
+      duration: duration,
       curve: Curves.easeOutCubic,
-      scale: playing || reducedMotion ? 1 : .93,
-      child: DecoratedBox(
+      scale: playing || reducedMotion ? 1 : .94,
+      child: AnimatedContainer(
+        duration: duration,
         decoration: BoxDecoration(
           borderRadius: radius,
-          boxShadow: [
-            BoxShadow(
-              color: context.colors.primary.withValues(alpha: .22),
-              offset: const Offset(0, 16),
-              blurRadius: 36,
-              spreadRadius: -8,
-            ),
-            const BoxShadow(
-              color: Color(0x25062049),
-              offset: Offset(0, 6),
-              blurRadius: 14,
-            ),
-          ],
+          boxShadow: solid
+              ? null
+              : [
+                  BoxShadow(
+                    color: context.colors.shadow.withValues(alpha: .18),
+                    offset: Offset(0, playing ? 22 : 12),
+                    blurRadius: 44,
+                    spreadRadius: -12,
+                  ),
+                  BoxShadow(
+                    color: context.colors.shadow.withValues(alpha: .15),
+                    offset: const Offset(0, 6),
+                    blurRadius: 15,
+                    spreadRadius: -3,
+                  ),
+                ],
         ),
         child: ClipRRect(
           borderRadius: radius,
-          child: Cover(track, gateway: gateway, size: size),
+          child: reducedMotion
+              ? cover
+              : AnimatedSwitcher(
+                  duration: duration,
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeIn,
+                  transitionBuilder: (child, animation) => FadeTransition(
+                    opacity: animation,
+                    child: ScaleTransition(
+                      scale: Tween(begin: 1.04, end: 1.0).animate(animation),
+                      child: child,
+                    ),
+                  ),
+                  child: cover,
+                ),
         ),
       ),
     );
@@ -487,8 +538,10 @@ class _Controls extends StatelessWidget {
     this.track,
     this.library,
     this.gateway,
-    this.lyrics,
-  );
+    this.lyrics, {
+    required this.compact,
+  });
+  final bool compact;
   final Widget lyrics;
   final Player player;
   final Track track;
@@ -497,6 +550,7 @@ class _Controls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final audio = player;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -511,8 +565,10 @@ class _Controls extends StatelessWidget {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: context.type.headlineSmall?.copyWith(
+                      fontSize: compact ? 22 : 28,
                       fontWeight: FontWeight.w800,
-                      height: 1.2,
+                      height: 1.16,
+                      letterSpacing: -.6,
                     ),
                   ),
                   const SizedBox(height: 6),
@@ -525,6 +581,7 @@ class _Controls extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: context.type.bodyLarge?.copyWith(
                       color: context.colors.onSurfaceVariant,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
                   if (track.audioDetails case final String details)
@@ -562,9 +619,14 @@ class _Controls extends StatelessWidget {
             ),
           ),
         _Progress(player, key: ValueKey(track.key)),
-        const SizedBox(height: 10),
-        _Transport(player, gateway),
-        const SizedBox(height: 20),
+        SizedBox(height: compact ? 8 : 16),
+        _Transport(player, gateway, compact: compact),
+        if (audio is VolumePlayer && isDesktopPlayer(context))
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: DesktopVolumeSlider(audio),
+          ),
+        SizedBox(height: compact ? 14 : 24),
         lyrics,
       ],
     );
@@ -584,7 +646,7 @@ class _Transport extends StatelessWidget {
     children: [
       _ModeButton(player),
       _Skip(player, forward: false),
-      _PlayButton(player, large: !compact),
+      _PlayButton(player, diameter: compact ? 56 : 72),
       _Skip(player, forward: true),
       QueueButton(player, gateway, expanded: true),
     ],
@@ -823,10 +885,22 @@ class _LyricsPanelState extends State<_LyricsPanel>
         seek: widget.player.seek,
       );
     }
-    _lineHeight = MediaQuery.textScalerOf(context).scale(16) * 4;
+    final colors = context.colors;
+    final solid = MediaQuery.highContrastOf(context);
+    _lineHeight = MediaQuery.textScalerOf(context).scale(17) * 3.5;
     return Container(
-      padding: const EdgeInsets.all(8),
-      decoration: _glass(context),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: solid
+            ? colors.surface
+            : colors.surfaceContainerLowest.withValues(alpha: .45),
+        borderRadius: BorderRadius.circular(23),
+        border: Border.all(
+          color: solid
+              ? colors.outline
+              : colors.onSurface.withValues(alpha: .07),
+        ),
+      ),
       child: SizedBox(
         height: math.min(lyrics.lines.length, 3) * _lineHeight,
         child: ListView.builder(
@@ -841,14 +915,14 @@ class _LyricsPanelState extends State<_LyricsPanel>
               selected: selected,
               child: Material(
                 color: selected
-                    ? context.colors.primary.withValues(alpha: .09)
+                    ? colors.primaryContainer.withValues(alpha: solid ? 1 : .74)
                     : Colors.transparent,
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(15),
                 child: InkWell(
                   onTap: line.at == null
                       ? null
                       : () => widget.player.seek(line.at!),
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(15),
                   child: Center(
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -858,10 +932,11 @@ class _LyricsPanelState extends State<_LyricsPanel>
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.center,
                         style: context.type.bodyLarge?.copyWith(
-                          height: 1.35,
+                          fontSize: selected ? 18 : 16,
+                          height: 1.34,
                           color: selected
-                              ? context.colors.primary
-                              : context.colors.onSurfaceVariant,
+                              ? colors.onPrimaryContainer
+                              : colors.onSurfaceVariant,
                           fontWeight: selected
                               ? FontWeight.w700
                               : FontWeight.normal,
@@ -913,21 +988,25 @@ class _ModeButton extends StatelessWidget {
 }
 
 class _PlayButton extends StatelessWidget {
-  const _PlayButton(this.player, {this.large = false});
+  const _PlayButton(this.player, {this.diameter = 48});
   final Player player;
-  final bool large;
+  final double diameter;
+  bool get large => diameter > 48;
   @override
   Widget build(BuildContext context) => DecoratedBox(
     decoration: BoxDecoration(
       shape: BoxShape.circle,
-      boxShadow: [
-        BoxShadow(
-          color: context.colors.primary.withValues(alpha: .28),
-          blurRadius: large ? 22 : 12,
-          offset: Offset(0, large ? 8 : 4),
-          spreadRadius: -3,
-        ),
-      ],
+      boxShadow: MediaQuery.highContrastOf(context)
+          ? null
+          : [
+              BoxShadow(
+                color: (large ? context.colors.shadow : context.colors.primary)
+                    .withValues(alpha: large ? .18 : .28),
+                blurRadius: large ? 22 : 12,
+                offset: Offset(0, large ? 8 : 4),
+                spreadRadius: -3,
+              ),
+            ],
     ),
     child: IconButton.filled(
       tooltip: player.error != null
@@ -937,11 +1016,13 @@ class _PlayButton extends StatelessWidget {
           : '播放',
       onPressed: player.toggle,
       style: IconButton.styleFrom(
-        fixedSize: Size.square(large ? 72 : 48),
+        backgroundColor: large ? context.colors.onSurface : null,
+        foregroundColor: large ? context.colors.surface : null,
+        fixedSize: Size.square(diameter),
         shape: const CircleBorder(),
         visualDensity: VisualDensity.standard,
       ),
-      iconSize: large ? 42 : 28,
+      iconSize: diameter * 7 / 12,
       icon: Icon(
         player.error != null
             ? Icons.refresh_rounded
@@ -960,11 +1041,7 @@ class _Skip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final player = this.player;
-    final enabled =
-        (forward && player is PagedPlayer && player.hasQueueTail) ||
-        player.repeat == RepeatMode.all ||
-        (player.repeat == RepeatMode.shuffle && player.tracks.length > 1) ||
-        (forward ? player.index + 1 < player.tracks.length : player.index > 0);
+    final enabled = canSkipTrack(player, forward: forward);
     return IconButton(
       tooltip: forward ? '下一首' : '上一首',
       iconSize: 32,
@@ -1044,10 +1121,12 @@ class _ProgressState extends State<_Progress> with WidgetsBindingObserver {
     final mini = widget.mini;
     final slider = SliderTheme(
       data: SliderTheme.of(context).copyWith(
-        trackHeight: mini ? 3 : 5,
+        trackHeight: mini ? 3 : 6,
         showValueIndicator: mini ? ShowValueIndicator.onDrag : null,
         trackShape: const RoundedRectSliderTrackShape(),
-        thumbShape: RoundSliderThumbShape(enabledThumbRadius: mini ? 4 : 7),
+        thumbShape: RoundSliderThumbShape(enabledThumbRadius: mini ? 4 : 6),
+        activeTrackColor: mini ? null : context.colors.onSurface,
+        thumbColor: mini ? null : context.colors.onSurface,
         overlayShape: RoundSliderOverlayShape(overlayRadius: mini ? 12 : 24),
         inactiveTrackColor: context.colors.onSurface.withValues(alpha: .15),
       ),
@@ -1097,7 +1176,9 @@ class _ProgressState extends State<_Progress> with WidgetsBindingObserver {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        slider,
+        // An explicit horizontal padding disables Flutter's minimum touch
+        // height. Keep the seekable region larger than the visible thumb.
+        SizedBox(height: 40, child: slider),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8),
           child: DefaultTextStyle(
