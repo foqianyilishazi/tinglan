@@ -173,7 +173,7 @@ class SettingsPage extends StatelessWidget {
         onTap: () => showAboutDialog(
           context: context,
           applicationName: '听澜',
-          applicationVersion: '0.1.4',
+          applicationVersion: '0.1.5',
           applicationIcon: const BrandMark(size: 48),
         ),
       ),

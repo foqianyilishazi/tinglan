@@ -80,30 +80,136 @@ class SongRow extends StatelessWidget {
   final Widget? leading;
   final Widget? trailing;
   final Gateway? gateway;
+
   @override
-  Widget build(BuildContext context) => ListTile(
-    contentPadding: const EdgeInsets.symmetric(vertical: 3),
-    leading: leading ?? Cover(song, gateway: gateway),
-    onTap: onTap,
-    selected: selected,
-    selectedTileColor: context.colors.primaryContainer.withValues(alpha: .5),
-    title: Text(
-      song.title,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: const TextStyle(fontWeight: FontWeight.w600),
-    ),
-    subtitle: Text(
-      [song.artist, if (song.album.isNotEmpty) song.album].join(' · '),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-    ),
-    trailing:
-        trailing ??
-        (selected
-            ? const Icon(Icons.equalizer_rounded)
-            : Text(clock(song.duration))),
-  );
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final contrast = MediaQuery.highContrastOf(context);
+    final muted = contrast ? colors.onSurface : colors.onSurfaceVariant;
+    final detail = TextStyle(color: muted, fontSize: 13, height: 1.35);
+    final radius = BorderRadius.circular(13);
+    final scale = MediaQuery.textScalerOf(context);
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: Material(
+        borderRadius: radius,
+        color: selected
+            ? colors.primaryContainer.withValues(alpha: contrast ? 1 : .52)
+            : Colors.transparent,
+        child: InkWell(
+          borderRadius: radius,
+          hoverColor: colors.onSurface.withValues(alpha: .06),
+          focusColor: colors.primary.withValues(alpha: .2),
+          onTap: onTap,
+          child: LayoutBuilder(
+            builder: (context, box) {
+              // A queue sheet or sidebar can be narrow on a desktop display.
+              final wide = box.maxWidth >= 340 + scale.scale(15) * 18;
+              final subtitle = [
+                if (song.artist.isNotEmpty) song.artist,
+                if (!wide && song.album.isNotEmpty) song.album,
+              ].join(' · ');
+              return Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                child: Row(
+                  children: [
+                    leading ??
+                        Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Cover(song, gateway: gateway, size: 44),
+                            if (selected)
+                              Positioned.fill(
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(11),
+                                    color: Colors.black54,
+                                  ),
+                                  child: const Icon(
+                                    Icons.equalizer_rounded,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      flex: 3,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            song.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 15,
+                              height: 1.35,
+                              fontWeight: FontWeight.w600,
+                              color: selected
+                                  ? colors.onPrimaryContainer
+                                  : colors.onSurface,
+                            ),
+                          ),
+                          if (subtitle.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: detail,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (wide)
+                      Expanded(
+                        flex: 2,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Text(
+                            song.album,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: detail,
+                          ),
+                        ),
+                      ),
+                    if (wide || trailing == null)
+                      SizedBox(
+                        width: scale.scale(13) * 4.6,
+                        child: Text(
+                          clock(song.duration),
+                          maxLines: 1,
+                          textAlign: TextAlign.end,
+                          style: detail.copyWith(
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    if (trailing != null)
+                      IconButtonTheme(
+                        data: IconButtonThemeData(
+                          style: IconButton.styleFrom(
+                            foregroundColor: muted,
+                            iconSize: 21,
+                          ),
+                        ),
+                        child: trailing!,
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class Songs extends StatelessWidget {
@@ -156,6 +262,7 @@ class Songs extends StatelessWidget {
         final db = library;
         final cached =
             song.source != MusicSource.local && db?.cachedPath(song) != null;
+        final downloading = db?.downloading(song) ?? false;
         return SongRow(
           // The same track can occur several times in a server playlist.
           key: ValueKey((song.key, i)),
@@ -175,34 +282,29 @@ class Songs extends StatelessWidget {
               : Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (MediaQuery.sizeOf(context).width > 700 &&
-                        song.duration != null)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 16),
-                        child: Text(
-                          clock(song.duration),
-                          style: context.type.bodySmall?.copyWith(
-                            color: context.colors.onSurfaceVariant,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
+                    if (cached ||
+                        downloading ||
+                        MediaQuery.sizeOf(context).width >= 700)
+                      SizedBox(
+                        width: 28,
+                        child: Center(
+                          child: downloading
+                              ? const SizedBox.square(
+                                  dimension: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    semanticsLabel: '正在缓存',
+                                  ),
+                                )
+                              : cached
+                              ? Icon(
+                                  Icons.download_done_rounded,
+                                  size: 18,
+                                  color: context.colors.onSurfaceVariant,
+                                  semanticLabel: '已缓存',
+                                )
+                              : null,
                         ),
-                      ),
-                    if (db.downloading(song))
-                      const Padding(
-                        padding: EdgeInsets.all(12),
-                        child: SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            semanticsLabel: '正在缓存',
-                          ),
-                        ),
-                      )
-                    else if (cached)
-                      Icon(
-                        Icons.download_done_rounded,
-                        size: 18,
-                        color: context.colors.onSurfaceVariant,
                       ),
                     if (song.source == MusicSource.local) Favorite(db, song),
                     if (gateway != null &&

@@ -18,6 +18,9 @@ import 'package:openm/main.dart';
 import 'package:openm/playback/player.dart';
 import 'package:openm/ui/now_playing.dart';
 import 'package:openm/ui/shell.dart';
+import 'package:openm/ui/listening_feature.dart';
+import 'package:openm/ui/music_sidebar.dart';
+import 'package:openm/ui/style.dart';
 import 'package:openm/ui/tracks.dart';
 import 'data_test.dart' show makeWave;
 
@@ -114,8 +117,13 @@ class _Gateway extends Gateway {
   final requests = <Completer<List<Track>>>[];
   bool captureLyrics = false;
   final lyricRequests = <String, Completer<String?>>{};
+  int coverRequests = 0;
   @override
-  Future<Uint8List?> artwork(Track track) async => null;
+  Future<Uint8List?> artwork(Track track) async {
+    coverRequests++;
+    return null;
+  }
+
   @override
   Future<String?> lyrics(Track track) => captureLyrics
       ? (lyricRequests[track.key] ??= Completer<String?>()).future
@@ -177,6 +185,16 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Finder featureAction(String label) => find.descendant(
+    of: find.byType(ListeningFeature),
+    matching: find.text(label),
+  );
+
+  void expectRecommendation(String title) {
+    expect(find.widgetWithText(ListeningFeature, title), findsOneWidget);
+    expect(find.widgetWithText(SongRow, title), findsOneWidget);
+  }
+
   Future<ClientConnections> launchPicker(
     WidgetTester tester, {
     Size size = const Size(1152, 720),
@@ -204,6 +222,45 @@ void main() {
     return services;
   }
 
+  testWidgets('封面随曲目和服务切换，重排以及播放状态更新不重复取图', (tester) async {
+    var base = 'https://one.example';
+    final first = _Gateway(() => base);
+    final second = _Gateway(() => base);
+    Future<void> show(
+      Gateway source, {
+      String id = 'abc',
+      double size = 44,
+    }) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: Cover(
+              Track(id: id, title: '声', artist: '听', source: MusicSource.kugou),
+              gateway: source,
+              size: size,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(Sleeve), findsOneWidget);
+    }
+
+    await show(first);
+    await show(first, size: 160);
+    expect(first.coverRequests, 1);
+    await show(first, id: 'def');
+    expect(first.coverRequests, 2);
+    base = 'https://two.example';
+    await show(first, id: 'def');
+    expect(first.coverRequests, 3);
+    await show(second, id: 'def');
+    expect(second.coverRequests, 1);
+    second.close();
+    await show(second);
+    expect(second.coverRequests, 1);
+  });
+
   testWidgets('Meting 登录后直达默认音源，切换平台和本地不会自动请求', (tester) async {
     var requests = 0;
     final services = ClientConnections(
@@ -227,6 +284,13 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('输入关键词，在酷狗音乐搜索。'), findsOneWidget);
+    final field = find.byType(TextField);
+    expect(tester.widget<TextField>(field).focusNode!.hasFocus, isFalse);
+    await tap(tester, find.text('晚风'));
+    expect(tester.widget<TextField>(field).controller!.text, '晚风');
+    expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+    expect(requests, 1);
+    await tap(tester, find.byTooltip('清空搜索'));
     await tap(tester, find.text('QQ 音乐'));
     expect(find.text('输入关键词，在QQ 音乐搜索。'), findsOneWidget);
     await tap(tester, find.text('本地'));
@@ -234,6 +298,36 @@ void main() {
     expect(requests, 1);
     await tap(tester, find.byTooltip('切换音乐服务'));
     expect(find.text('选择音乐来源'), findsOneWidget);
+  });
+
+  testWidgets('Meting 桌面缩至小屏并放大文字时，当前音源仍完整可见，不重新搜索', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1024, 760);
+    addTearDown(tester.view.reset);
+    final profile = ServiceProfile(ServiceKind.meting, 'https://music.example');
+    final client = _Gateway(() => profile.address);
+    await tester.pumpWidget(
+      OpenM(
+        home: Shell(
+          library: library,
+          gateway: client,
+          player: player,
+          service: profile,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    tester.view.physicalSize = const Size(320, 568);
+    await tester.pumpAndSettle();
+    final tab = find.text('酷狗音乐');
+    expect(tab.hitTestable(), findsOneWidget);
+    final bounds = tester.getRect(find.byType(TabBar));
+    expect(tester.getRect(tab).right, lessThanOrEqualTo(bounds.right));
+    expect(tester.getRect(tab).left, greaterThanOrEqualTo(bounds.left));
+    expect(client.requests, isEmpty);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('旧在线档案首次启动先选服务，本地库不联网，切换释放当前播放', (tester) async {
@@ -770,7 +864,7 @@ void main() {
       );
       await tap(tester, find.text('连接'));
       expect(services.current?.profile.kind, kind);
-      expect(find.text('推荐试听'), findsOneWidget);
+      expectRecommendation('推荐试听');
       expect(find.text('播放列表'), findsOneWidget);
       await tap(tester, find.text('全部音乐'));
       expect(find.text('全库曲目'), findsOneWidget);
@@ -944,7 +1038,7 @@ void main() {
     expect(find.text('连接成功'), findsOneWidget);
     expect(services.current, isNull);
     await tap(tester, find.text('进入'));
-    expect(find.text('Rain'), findsOneWidget);
+    expectRecommendation('Rain');
     await tap(tester, find.text('搜索曲库'));
     await tester.enterText(fields, 'Ra');
     await tester.testTextInput.receiveAction(TextInputAction.search);
@@ -1007,7 +1101,7 @@ void main() {
     expect(library.lastService, isNull);
     await tap(tester, find.text('进入'));
     expect(methods, ['ping.view', 'getRandomSongs.view']);
-    expect(find.text('Rain'), findsOneWidget);
+    expectRecommendation('Rain');
     await tap(tester, find.text('搜索曲库'));
     expect(find.text('Navidrome'), findsOneWidget);
     await tester.enterText(fields, 'Ra');
@@ -1036,6 +1130,7 @@ void main() {
   Future<ClientConnections> connectNavidrome(
     WidgetTester tester,
     FutureOr<Map<String, Object>> Function(Uri uri) onLibraryRequest, {
+    Map<String, Object> Function()? onRecommendations,
     Size size = const Size(375, 667),
   }) async {
     final services = await launchPicker(
@@ -1044,13 +1139,15 @@ void main() {
       handler: (request) async {
         final payload = switch (request.url.pathSegments.last) {
           'ping.view' => const <String, Object>{},
-          'getRandomSongs.view' => const {
-            'randomSongs': {
-              'song': [
-                {'id': 'preview', 'title': '随机试听'},
-              ],
-            },
-          },
+          'getRandomSongs.view' =>
+            onRecommendations?.call() ??
+                const {
+                  'randomSongs': {
+                    'song': [
+                      {'id': 'preview', 'title': '随机试听'},
+                    ],
+                  },
+                },
           _ => await onLibraryRequest(request.url),
         };
         return http.Response.bytes(
@@ -1069,7 +1166,7 @@ void main() {
     await tester.enterText(fields.at(1), 'guest');
     await tester.enterText(fields.last, 'dummy');
     await tap(tester, find.text('连接'));
-    expect(find.text('随机试听'), findsOneWidget);
+    expectRecommendation('随机试听');
     return services;
   }
 
@@ -1080,6 +1177,120 @@ void main() {
       ],
     },
   };
+
+  testWidgets('随心听只在点播时启动，浏览和刷新不会替换队列，缩窗不重新取歌', (tester) async {
+    var requests = 0;
+    await connectNavidrome(
+      tester,
+      (_) => fail('浏览推荐不应请求其他接口'),
+      size: const Size(1152, 720),
+      onRecommendations: () => {
+        'randomSongs': {
+          'song': [
+            {'id': 'a', 'title': ++requests == 1 ? '随机试听' : '新推荐'},
+            if (requests == 1) {'id': 'b', 'title': '落日'},
+            if (requests == 1) {'id': 'c', 'title': '微风'},
+          ],
+        },
+      },
+    );
+    final feature = find.byType(ListeningFeature);
+    final ahead = find.byTooltip('浏览下一首推荐');
+    final back = find.byTooltip('浏览上一首推荐');
+    expect(find.byType(MusicSidebar), findsOneWidget);
+    await tap(tester, back);
+    expect(find.widgetWithText(ListeningFeature, '微风'), findsOneWidget);
+    await tap(tester, ahead);
+    expectRecommendation('随机试听');
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(find.byType(MusicSidebar), findsNothing);
+    expect(find.text('播放列表').hitTestable(), findsOneWidget);
+    await tester.fling(feature, const Offset(-180, 0), 850);
+    await tester.pumpAndSettle();
+    expectRecommendation('落日');
+    expect(player.current, isNull);
+    await tap(tester, featureAction('播放'));
+    expect(player.index, 1);
+    expect(player.tracks.map((song) => song.title), ['随机试听', '落日', '微风']);
+    await player.seek(const Duration(seconds: 5));
+    await tap(tester, featureAction('暂停'));
+    expect(player.playing, isFalse);
+    await tap(tester, featureAction('播放'));
+    expect(player.position.inSeconds, 5);
+    await tap(tester, ahead);
+    expectRecommendation('微风');
+    expect(player.current?.title, '落日');
+    await tap(tester, find.text('搜索曲库'));
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+      isTrue,
+    );
+    await tap(tester, find.text('首页'));
+    expectRecommendation('微风');
+    expect(requests, 1);
+    await tap(tester, find.widgetWithText(SongRow, '随机试听'));
+    expect(featureAction('暂停'), findsOneWidget);
+    await tap(tester, find.text('换一批'));
+    expect(requests, 2);
+    expectRecommendation('新推荐');
+    expect(ahead, findsNothing);
+    expect(player.current?.title, '随机试听');
+    expect(player.tracks, hasLength(3));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('推荐失败或为空仍可进入服务器曲库，重试不打断原队列', (tester) async {
+    var calls = 0;
+    await connectNavidrome(
+      tester,
+      (_) => songsPage(0, 1),
+      onRecommendations: () => switch (++calls) {
+        1 => {
+          'randomSongs': {
+            'song': [
+              {'id': '1', 'title': '随机试听'},
+            ],
+          },
+        },
+        2 => {
+          'status': 'failed',
+          'error': {'code': 50},
+        },
+        _ => {'randomSongs': <String, Object>{}},
+      },
+    );
+    await tap(tester, featureAction('播放'));
+    await tap(tester, find.text('换一批'));
+    expect(find.byType(ListeningFeature), findsNothing);
+    await tap(tester, find.text('重试'));
+    expect(find.text('暂无推荐，试试搜索曲库。'), findsOneWidget);
+    expect(find.text('搜索曲库'), findsOneWidget);
+    await tap(tester, find.text('全部音乐'));
+    expect(find.text('歌曲 0'), findsOneWidget);
+    expect(player.current?.title, '随机试听');
+    expect(player.playing, isTrue);
+    expect(calls, 3);
+  });
+
+  testWidgets('本机侧栏支持直接打开分区，切换为窄屏后仍停在原分区', (tester) async {
+    await launch(tester, seed: true, size: const Size(960, 620));
+    final sidebar = find.byType(MusicSidebar);
+    await tap(tester, find.descendant(of: sidebar, matching: find.text('歌单')));
+    expect(find.text('新建歌单'), findsOneWidget);
+    tester.view.physicalSize = const Size(320, 568);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    expect(sidebar, findsNothing);
+    expect(find.text('新建歌单'), findsOneWidget);
+    await tap(tester, find.text('首页'));
+    expect(find.text('新加入'), findsOneWidget);
+    await tap(tester, featureAction('播放'));
+    expect(player.playing, isTrue);
+    expect(find.text('当前曲目'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   Finder songScroll() => find
       .ancestor(
@@ -2004,13 +2215,13 @@ void main() {
     testWidgets('播放、拖动、切歌、队列与进度订阅 $size', (tester) async {
       await launch(tester, size: size, seed: true);
       expect(
-        find.byType(size.width > 760 ? NavigationRail : NavigationBar),
+        find.byType(size.width >= 760 ? MusicSidebar : NavigationBar),
         findsOneWidget,
       );
       await tap(tester, find.text('音乐库'));
       await tap(tester, find.text('播放全部 · 2 首'));
       expect(player.playing, isTrue);
-      expect(player.positions.hasListener, isFalse);
+      expect(player.positions.hasListener, size.width >= 760);
       await tap(
         tester,
         find.descendant(of: find.byType(MiniPlayer), matching: find.text('归途')),
@@ -2039,7 +2250,7 @@ void main() {
       expect(player.index, 0);
       expect(player.positions.hasListener, isTrue);
       await tap(tester, find.byTooltip('收起播放器'));
-      expect(player.positions.hasListener, isFalse);
+      expect(player.positions.hasListener, size.width >= 760);
       await tap(tester, find.byTooltip('播放队列'));
       await tap(tester, find.byTooltip('停止并清空'));
       expect(find.byType(MiniPlayer), findsNothing);

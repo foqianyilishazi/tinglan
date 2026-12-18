@@ -19,13 +19,13 @@ import 'tracks.dart';
 part 'floating_player.dart';
 part 'immersive_lyrics.dart';
 
-// These surfaces sit on the canvas, not over a scrolling list. Tint them
-// directly rather than filtering the entire player on each position tick.
+// Keep the detached player legible even over text. An opaque tint avoids
+// filtering the scrolling library behind it.
 BoxDecoration _glass(BuildContext context) {
   final colors = context.colors;
   final solid = MediaQuery.highContrastOf(context);
   final dark = colors.brightness == Brightness.dark;
-  final base = dark ? colors.surfaceContainer : Colors.white;
+  final base = dark ? colors.surfaceContainer : colors.surfaceContainerLowest;
   return BoxDecoration(
     color: base,
     gradient: solid
@@ -34,25 +34,24 @@ BoxDecoration _glass(BuildContext context) {
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
             colors: [
-              base.withValues(alpha: .92),
-              Color.alphaBlend(
-                colors.primary.withValues(alpha: .08),
-                base,
-              ).withValues(alpha: .76),
+              base,
+              Color.alphaBlend(colors.primary.withValues(alpha: .04), base),
             ],
           ),
-    borderRadius: BorderRadius.circular(24),
+    borderRadius: BorderRadius.circular(20),
     border: Border.all(
       color: solid
           ? colors.outline
-          : Colors.white.withValues(alpha: dark ? .11 : .8),
+          : colors.outlineVariant.withValues(alpha: .75),
     ),
     boxShadow: [
-      BoxShadow(
-        color: const Color(0xff081e56).withValues(alpha: dark ? .24 : .09),
-        offset: const Offset(0, 6),
-        blurRadius: 22,
-      ),
+      if (!solid)
+        BoxShadow(
+          color: colors.shadow.withValues(alpha: dark ? .24 : .09),
+          offset: const Offset(0, 5),
+          blurRadius: 20,
+          spreadRadius: -3,
+        ),
     ],
   );
 }
@@ -73,7 +72,9 @@ class MiniPlayer extends StatelessWidget {
     final track = player.current;
     if (track == null) return const SizedBox.shrink();
     final message = player.error ?? (player.busy ? '加载中…' : track.artist);
-    final wide = MediaQuery.sizeOf(context).width >= 760;
+    final width = MediaQuery.sizeOf(context).width;
+    final wide = width >= 760;
+    final inset = width >= 960 ? 36.0 : 24.0;
     void expand() => Navigator.of(context).push(
       MaterialPageRoute<void>(
         fullscreenDialog: true,
@@ -91,32 +92,42 @@ class MiniPlayer extends StatelessWidget {
     );
     Widget dock([VoidCallback? float]) => Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 980),
+        constraints: const BoxConstraints(maxWidth: 1160),
         child: Container(
           margin: wide
-              ? const EdgeInsets.fromLTRB(36, 8, 36, 20)
+              ? EdgeInsets.fromLTRB(inset, 8, inset, 16)
               : const EdgeInsets.fromLTRB(12, 4, 12, 6),
-          padding: const EdgeInsets.all(8),
+          padding: wide
+              ? const EdgeInsets.symmetric(horizontal: 14, vertical: 8)
+              : const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           decoration: _glass(context),
           child: Material(
             type: MaterialType.transparency,
             child: LayoutBuilder(
-              builder: (context, box) => Row(
-                children: [
-                  Expanded(child: title()),
-                  if (float != null)
-                    IconButton(
-                      tooltip: '悬浮迷你播放器',
-                      icon: const Icon(Icons.picture_in_picture_alt_rounded),
-                      onPressed: float,
-                    ),
-                  _ModeButton(player),
-                  if (box.maxWidth >= 480) _Skip(player, forward: false),
-                  _PlayButton(player),
-                  if (box.maxWidth >= 330) _Skip(player, forward: true),
-                  QueueButton(player, gateway),
-                ],
-              ),
+              builder: (context, box) {
+                final detach = float == null
+                    ? null
+                    : IconButton(
+                        tooltip: '悬浮迷你播放器',
+                        icon: const Icon(Icons.picture_in_picture_alt_rounded),
+                        color: context.colors.onSurfaceVariant,
+                        onPressed: float,
+                      );
+                if (wide && box.maxWidth >= 464) {
+                  return _wideDock(box.maxWidth, title(), detach);
+                }
+                return Row(
+                  children: [
+                    Expanded(child: title()),
+                    ?detach,
+                    _ModeButton(player),
+                    if (box.maxWidth >= 480) _Skip(player, forward: false),
+                    _PlayButton(player),
+                    if (box.maxWidth >= 330) _Skip(player, forward: true),
+                    QueueButton(player, gateway),
+                  ],
+                );
+              },
             ),
           ),
         ),
@@ -132,9 +143,61 @@ class MiniPlayer extends StatelessWidget {
     return _DockableMini(player: player, dock: dock, title: title());
   }
 
+  Widget _wideDock(double width, Widget title, Widget? detach) {
+    // Symmetric sides keep play/pause fixed when changing track or mode.
+    // Reserve three 48px targets and a narrow divider on the trailing side.
+    final divider = width >= 560 ? 20.0 : 8.0;
+    final side = 3 * 48 + divider;
+    final center = math.min(width - 2 * side, math.min(width * .42, 400.0));
+    final duration = player.duration;
+    return Row(
+      children: [
+        Expanded(child: title),
+        SizedBox(
+          width: center,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                spacing: center >= 192 ? 12 : 4,
+                children: [
+                  _Skip(player, forward: false),
+                  _PlayButton(player),
+                  _Skip(player, forward: true),
+                ],
+              ),
+              if (duration != null && duration > Duration.zero)
+                RepaintBoundary(
+                  child: _Progress(
+                    player,
+                    key: ValueKey((player, player.current?.key, player.index)),
+                    mini: true,
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              _ModeButton(player),
+              QueueButton(player, gateway),
+              if (detach != null) ...[
+                SizedBox(height: 20, child: VerticalDivider(width: divider)),
+                detach,
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _trackInfo(Track track, String message, bool wide) => LayoutBuilder(
     builder: (context, box) {
-      final coverSize = wide ? 56.0 : 48.0;
+      final coverSize = wide ? 56.0 : 44.0;
       final title = context.type.titleMedium!;
       // Keep room for two characters and an ellipsis at large text sizes.
       final minTitle =
@@ -154,13 +217,19 @@ class MiniPlayer extends StatelessWidget {
                   track.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: title.copyWith(fontWeight: FontWeight.w700),
+                  style: title.copyWith(
+                    fontWeight: FontWeight.w700,
+                    height: 1.25,
+                  ),
                 ),
+                const SizedBox(height: 3),
                 Text(
                   message,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: context.type.bodySmall?.copyWith(
+                    height: 1.25,
+                    fontSize: wide ? 13 : 12,
                     color: player.error == null
                         ? context.colors.onSurfaceVariant
                         : context.colors.error,
@@ -912,8 +981,9 @@ class _Skip extends StatelessWidget {
 }
 
 class _Progress extends StatefulWidget {
-  const _Progress(this.player, {super.key});
+  const _Progress(this.player, {super.key, this.mini = false});
   final Player player;
+  final bool mini;
   @override
   State<_Progress> createState() => _ProgressState();
 }
@@ -967,48 +1037,74 @@ class _ProgressState extends State<_Progress> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final player = widget.player;
     final duration = player.duration;
-    final length = duration?.inMilliseconds.toDouble() ?? 0;
+    final length = math.max(0.0, duration?.inMilliseconds.toDouble() ?? 0.0);
     final enabled = length > 0 && player.error == null && !player.busy;
     final pos = _drag ?? player.position.inMilliseconds.toDouble();
+    final elapsed = clock(Duration(milliseconds: pos.round()));
+    final mini = widget.mini;
+    final slider = SliderTheme(
+      data: SliderTheme.of(context).copyWith(
+        trackHeight: mini ? 3 : 5,
+        showValueIndicator: mini ? ShowValueIndicator.onDrag : null,
+        trackShape: const RoundedRectSliderTrackShape(),
+        thumbShape: RoundSliderThumbShape(enabledThumbRadius: mini ? 4 : 7),
+        overlayShape: RoundSliderOverlayShape(overlayRadius: mini ? 12 : 24),
+        inactiveTrackColor: context.colors.onSurface.withValues(alpha: .15),
+      ),
+      child: Slider(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        label: mini ? elapsed : null,
+        value: pos.clamp(0.0, length),
+        max: length > 0 ? length : 1,
+        semanticFormatterCallback: (v) =>
+            clock(Duration(milliseconds: v.round())),
+        onChanged: enabled ? (v) => setState(() => _drag = v) : null,
+        onChangeEnd: enabled
+            ? (v) {
+                setState(() => _drag = null);
+                player.seek(Duration(milliseconds: v.round()));
+              }
+            : null,
+      ),
+    );
+    final timeStyle = context.type.labelMedium!.copyWith(
+      color: context.colors.onSurfaceVariant,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    if (mini) {
+      return SizedBox(
+        height: 26,
+        child: LayoutBuilder(
+          builder: (context, box) {
+            // Don't sacrifice the seek target to time labels on a narrow
+            // window or at large text sizes.
+            final font = MediaQuery.textScalerOf(context).scale(12);
+            final total = clock(duration);
+            if (font > 18 || box.maxWidth < 100 + font * total.length * 2) {
+              return slider;
+            }
+            return Row(
+              children: [
+                Text(elapsed, style: timeStyle),
+                Expanded(child: slider),
+                Text(total, style: timeStyle),
+              ],
+            );
+          },
+        ),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SliderTheme(
-          data: SliderTheme.of(context).copyWith(
-            trackHeight: 5,
-            trackShape: const RoundedRectSliderTrackShape(),
-            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-            overlayShape: const RoundSliderOverlayShape(overlayRadius: 24),
-            inactiveTrackColor: context.colors.onSurface.withValues(alpha: .15),
-          ),
-          child: Slider(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            value: pos.clamp(0.0, length),
-            max: length > 0 ? length : 1,
-            semanticFormatterCallback: (v) =>
-                clock(Duration(milliseconds: v.round())),
-            onChanged: enabled ? (v) => setState(() => _drag = v) : null,
-            onChangeEnd: enabled
-                ? (v) {
-                    setState(() => _drag = null);
-                    player.seek(Duration(milliseconds: v.round()));
-                  }
-                : null,
-          ),
-        ),
+        slider,
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8),
           child: DefaultTextStyle(
-            style: context.type.labelMedium!.copyWith(
-              color: context.colors.onSurfaceVariant,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
+            style: timeStyle,
             child: Wrap(
               alignment: WrapAlignment.spaceBetween,
-              children: [
-                Text(clock(Duration(milliseconds: pos.round()))),
-                Text(clock(duration)),
-              ],
+              children: [Text(elapsed), Text(clock(duration))],
             ),
           ),
         ),

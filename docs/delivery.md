@@ -1,17 +1,19 @@
-# 听澜 · OpenM 0.1.4+5 本机交付记录
+# 听澜 · OpenM 0.1.5+6 本机交付记录
 
 2026-12-18 · 调试构建 · 应用 ID：`app.openm.openm`
 
-## 四阶段进度 · 启动体验更新
+## 四阶段进度 · 音乐首页与播放栏
 
-| 阶段 | 0.1.4 已接入 | 还需验证或继续开发 |
+| 阶段 | 0.1.5 已接入 | 还需验证或继续开发 |
 | --- | --- | --- |
 | 1 · 连续播放 | 点歌跨页接播、队列编辑、提前解析、网络重试、离线重复项与随机次序续播 | 真机锁屏、长时间弱网与系统中断 |
 | 2 · 音乐库 | 多服务档案、上次服务恢复、可选记住登录、本机专辑/艺术家/最近播放；Navidrome 与 Subsonic 收藏、歌单写入、目录详情和可选曲库索引 | 系统凭据真机读写、不同服务器版本兼容性、大曲库性能 |
-| 3 · 播放体验 | 封面取色、源文件信息、睡眠定时、队列定位和拖动、沉浸歌词与应用内悬浮播放器 | 系统级独立迷你窗和更多来源的音质信息 |
+| 3 · 播放体验 | 随心听、宽屏侧栏与可拖进度、封面取色、源文件信息、睡眠定时、队列定位和拖动、沉浸歌词与应用内悬浮播放器 | 系统级独立迷你窗和更多来源的音质信息 |
 | 4 · 分发 | 三端调试构建、macOS DMG、归档及校验脚本 | 正式签名与公证、TestFlight、Android 发布版、Windows/Linux 整包、更新与备份 |
 
-曲库与播放器 Flutter 渲染预览（模拟数据）：[手机首页](navidrome-home-phone.png) · [服务器歌单](navidrome-playlists.png) · [专辑详情](navidrome-album.png) · [沉浸歌词](tinglan-lyrics.png) · [悬浮播放器](tinglan-floating.png)。下文保留的早期截图用于说明既有流程，具体按钮以当前客户端为准。
+新版 Flutter 渲染预览（模拟数据）：[桌面首页](navidrome-home.png) · [手机首页](navidrome-home-phone.png) · [桌面播放栏](mode-desktop.png) · [深色手机](navidrome-mini.png) · [Meting](tinglan-search.png) · [本地导入](tinglan-empty.png)。
+
+其他功能：[服务器歌单](navidrome-playlists.png) · [专辑详情](navidrome-album.png) · [沉浸歌词](tinglan-lyrics.png) · [悬浮播放器](tinglan-floating.png)。下文保留的早期截图用于说明既有流程，具体按钮以当前客户端为准。
 
 ## 安装与校验
 
@@ -19,13 +21,13 @@
 
 | 文件 | 适用设备 | 使用方式 |
 | --- | --- | --- |
-| `OpenM-0.1.4-android-arm64-debug.apk` | Android 7.0+，ARM64 | 直接在手机上打开 APK 安装，或在已授权的开发设备上用下方命令安装。 |
-| `OpenM-0.1.4-macos-arm64-debug.dmg` | macOS 12+，Apple Silicon | 打开后将「听澜」拖入「应用程序」。与 ZIP 是同一个本机调试版，非公证发行版。 |
-| `OpenM-0.1.4-macos-arm64-debug.zip` | macOS 12+，Apple Silicon | 解压得到 `听澜.app`。本机 ad hoc 签名，未做 Developer ID 签名或公证；其他 Mac 若拒绝打开，可从源码构建。 |
-| `OpenM-0.1.4-ios-arm64-unsigned-debug.zip` | iOS 15+，ARM64 真机 | 内含未签名的 `Runner.app`，不是可安装的 IPA 或模拟器包。请用 Xcode 打开 `ios/Runner.xcworkspace`，选择自己的签名团队、有效的 Bundle ID 和真机后运行。 |
-| `OpenM-0.1.4-ios-simulator-arm64-debug.zip` | Apple Silicon Mac 上的 iOS 模拟器 | 解压到单独目录，将其中的 `Runner.app` 拖入已启动的 iOS 模拟器。不能安装在真机上。 |
+| `OpenM-0.1.5-android-arm64-debug.apk` | Android 7.0+，ARM64 | 直接在手机上打开 APK 安装，或在已授权的开发设备上用下方命令安装。 |
+| `OpenM-0.1.5-macos-arm64-debug.dmg` | macOS 12+，Apple Silicon | 打开后将「听澜」拖入「应用程序」。与 ZIP 是同一个本机调试版，非公证发行版。 |
+| `OpenM-0.1.5-macos-arm64-debug.zip` | macOS 12+，Apple Silicon | 解压得到 `听澜.app`。本机 ad hoc 签名，未做 Developer ID 签名或公证；其他 Mac 若拒绝打开，可从源码构建。 |
+| `OpenM-0.1.5-ios-arm64-unsigned-debug.zip` | iOS 15+，ARM64 真机 | 内含未签名的 `Runner.app`，不是可安装的 IPA 或模拟器包。请用 Xcode 打开 `ios/Runner.xcworkspace`，选择自己的签名团队、有效的 Bundle ID 和真机后运行。 |
+| `OpenM-0.1.5-ios-simulator-arm64-debug.zip` | Apple Silicon Mac 上的 iOS 模拟器 | 解压到单独目录，将其中的 `Runner.app` 拖入已启动的 iOS 模拟器。不能安装在真机上。 |
 
-**Mac 升级**：用 ⌘Q 完全退出旧版，再通过 DMG 或 ZIP 安装 0.1.4，打开带有[蓝底音符图标](tinglan-macos-icon.png)的 `听澜.app`。两版沿用同一个应用标识，保留原曲库和歌单。如曾固定旧版，移除旧 Dock 快捷方式，再把新应用拖到 Dock。无需清除系统缓存或删除应用数据。
+**Mac 升级**：用 ⌘Q 完全退出旧版，再通过 DMG 或 ZIP 安装 0.1.5，打开带有[蓝底音符图标](tinglan-macos-icon.png)的 `听澜.app`。两版沿用同一个应用标识，保留原曲库和歌单。如曾固定旧版，移除旧 Dock 快捷方式，再把新应用拖到 Dock。无需清除系统缓存或删除应用数据。
 
 在项目根目录执行，五项都应显示 `OK`：
 
@@ -36,7 +38,7 @@ shasum -a 256 -c build/deliverables/SHA256SUMS
 如仅拷出了交付目录，进入该目录执行 `sed 's|  build/deliverables/|  |' SHA256SUMS | shasum -a 256 -c -`。安装 Android 调试包：
 
 ```sh
-adb install -r build/deliverables/OpenM-0.1.4-android-arm64-debug.apk
+adb install -r build/deliverables/OpenM-0.1.5-android-arm64-debug.apk
 ```
 
 升级要求设备上的旧包与当前包签名一致。如果提示签名冲突，不要直接卸载，卸载会清除应用私有曲库、缓存和歌单。正式发布前需要单独配置发布签名，不能使用调试密钥。
@@ -49,11 +51,14 @@ adb install -r build/deliverables/OpenM-0.1.4-android-arm64-debug.apk
 
 ## 客户端入口
 
-安装后冷启动先显示[漂流开场](tinglan-drift.mp4)，轻触可跳过。首次显示「选择音乐来源」，后续默认打开上次成功进入的服务。升级前只记录了上次服务类型，在线服务在新版需手动进入一次。保留 Meting、Subsonic、Navidrome 和本地音乐，支持 **Jellyfin、Emby、Audio Station、Plex、WebDAV** 五个客户端直连入口。无需部署 OpenM 服务。选择对应服务，填写最终 HTTPS 地址和访问凭据，点「测试连接 → 进入」，或直接点「连接」。详见[各服务填写说明](../README.md#选择音乐来源)。
+安装后冷启动先显示[漂流开场](tinglan-drift.mp4)，轻触可跳过。首次显示「选择音乐来源」，后续默认打开上次成功进入的服务。从 0.1.3 或更早版本升级，在线服务需手动进入一次。保留 Meting、Subsonic、Navidrome 和本地音乐，支持 **Jellyfin、Emby、Audio Station、Plex、WebDAV** 五个客户端直连入口。无需部署 OpenM 服务。选择对应服务，填写最终 HTTPS 地址和访问凭据，点「测试连接 → 进入」，或直接点「连接」。详见[各服务填写说明](../README.md#选择音乐来源)。
 
 Meting 保留原有的 Bearer Token 直连方式，不生成 OpenMusic 签名。用户已确认调整后台校验设置后连接成功；本轮未更改服务器设置。本次本机构建预填用户提供的 Meting 地址，默认酷狗音乐，未内置凭据。请勿将个人配置版当作通用版分发。
 
 ## 听澜界面与曲库更新
+
+- **0.1.5 首页**：曲库服务的推荐可以先左右浏览再点播。换一批、切换标签与缩放窗口不会替换播放队列。手机保留底部导航和曲库快捷入口，桌面使用侧栏。Meting 点击建议词不自动联网搜索，本地保留手动续播。
+- **回归**：Flutter 模拟桌面 1140×780、手机 390×844，分别渲染浅色与深色下的首页、播放中、Meting 和本地空库。验证 320×568 双倍字号、缩放后当前音源仍可见、推荐失败/重试/空批次、跨服务封面更新，以及桌面拖动进度、后台和队列遮挡时释放订阅。
 
 - 三端应用显示名和图标、服务选择、连接表单、曲库与播放器已更新。原应用标识和数据库沿用 OpenM。[迷你播放器](navidrome-mini.png) · [浅色播放页](navidrome-playing.png) · [深色播放页](navidrome-night.png)。
 - Jellyfin、Emby、Audio Station 和 Plex 也可直接打开「全部音乐」「播放列表」，按账号权限读取已有歌单；群晖需提供 Playlist 接口。WebDAV 在所选目录中打开 UTF-8 M3U/M3U8，按相对路径播放，不跟随外链。
@@ -72,7 +77,7 @@ Meting 保留原有的 Bearer Token 直连方式，不生成 OpenMusic 签名。
 
 - **启动恢复**：模拟凭据库与 HTTP 服务，重开 SQLite 后连续两次恢复同一 Navidrome 地址，关闭偏好后不读凭据。另覆盖本地直达、匿名 WebDAV、同址临时账号、动态验证码、拒绝访问、超时、取消与迟到结果。验证 Meting 直连和 JSON 两种模式取消时立即关闭试搜请求。未使用个人账号。
 
-- **底栏播放模式**：[桌面](mode-desktop.png) · [手机](navidrome-mini.png)。点歌名右边的图标切换顺序、列表循环、单曲循环、随机。覆盖与完整播放页双向同步、320×568 双倍字号、系统媒体状态、离线模式恢复及随机跨轮回退。
+- **底栏播放模式**：[桌面](mode-desktop.png) · [手机](navidrome-mini.png)。点模式图标切换顺序、列表循环、单曲循环、随机。覆盖与完整播放页双向同步、320×568 双倍字号、系统媒体状态、离线模式恢复及随机跨轮回退。
 - **自然切歌**：Mac 原生播放器播放三段临时静音 WAV，修复前第二首加载即报错，修复后三首按序就绪并在末曲停止。另用本机回环 HTTP 分段取流测试四种播放模式，均通过。只验证实际解码、状态切换和请求，未测扬声器音质或用户服务器的在线链接。
 - **应用图标**：macOS 改用 `TinglanIcon` 资源和 `听澜.app` 名称。检查解压后系统返回的文件图标，并用隔离副本启动验证运行中图标，均为蓝底音符。Android 已检查 APK 内自适应、主题和通知资源；Windows 已替换 ICO，Linux 已绑定已有品牌资产，未构建这两个桌面端的整包。
 - **连接表单**：八个在线服务共用分组表单，检查空白、已填、焦点、长地址换行和小屏键盘状态。Flutter 渲染示例：[Meting 桌面](connection-meting.png) · [320×568 小屏](connection-small.png)。
@@ -83,7 +88,7 @@ Meting 保留原有的 Bearer Token 直连方式，不生成 OpenMusic 签名。
 - **首屏**：[桌面布局预览](openm-services-desktop.png)由 Flutter Widget 渲染（1024×664），不是系统截屏。[iPhone SE 第三代首屏](openm-services-iphone.png)为 iOS 18.6 模拟器安装听澜版后的冷启动截图，另有[深色模式](openm-iphone-se-dark.png)。两种尺寸下，八个在线入口和本地音乐均可见。
 - **交互**：320×568、2 倍字号下检查五种新增服务的表单；验证 WebDAV 子目录、播放本目录、返回上级和切换服务，以及 Plex 试连、推荐、搜索和播放地址解析。测试覆盖原有的 Meting 鉴权提示和 Navidrome 登录。
 - **网络与凭据**：五种新增服务均用模拟协议响应验证。额外使用本机 Caddy、临时 CA 和模拟 WebDAV 目录，实际经 HTTPS 验证带凭据的 PROPFIND、WAV 分段读取、下载及切换到本地模式后的离线读取。取消 DSM 发现请求后不会继续发送账号与 OTP；切换服务时，迟到的 WebDAV 下载不会被登记或留下临时文件。尚未使用真实账号验证设备播放。
-- **自动化**：Flutter 275 项（含 4 项可选本机 HTTPS 测试）、Rust 5 项通过。Dart 格式、Flutter 静态分析、Rust fmt 和 Clippy 通过。
+- **自动化**：Flutter 282 项（含 4 项可选本机 HTTPS 测试）、Rust 5 项通过。Dart 格式、Flutter 静态分析、Rust fmt 和 Clippy 通过。
 - **构建**：五个文件的完整性和 SHA-256 通过；Android 调试签名 v2、ZIP 16 KB 对齐通过；macOS 与 iOS 模拟器解压后签名深检通过。两份 iOS 包中主程序、调试动态库与各 framework 的目标平台已逐一核对，真机包未签名。
 
 ## 真机验收清单

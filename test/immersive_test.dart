@@ -28,7 +28,7 @@ class _Player extends Fake with ChangeNotifier implements QueuePlayer {
   @override
   Duration position = Duration.zero;
   @override
-  Duration get duration => const Duration(minutes: 3);
+  Duration? duration = const Duration(minutes: 3);
   final positions = StreamController<Duration>.broadcast();
   @override
   Stream<Duration> get positionStream => positions.stream;
@@ -231,6 +231,68 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('桌面底栏可拖动进度，队列或后台遮挡时释放订阅，恢复后同步位置', (tester) async {
+    await launch(
+      tester,
+      size: const Size(1152, 720),
+      platform: TargetPlatform.macOS,
+    );
+    final slider = find.byType(Slider);
+    expect(player.positions.hasListener, isTrue);
+    final bounds = tester.getRect(slider);
+    final finger = await tester.startGesture(bounds.center);
+    await finger.moveBy(Offset(bounds.width * .25, 0));
+    await tester.pump();
+    expect(player.position, Duration.zero);
+    await finger.up();
+    await tester.pumpAndSettle();
+    expect(player.position.inSeconds, closeTo(135, 6));
+
+    await tap(tester, find.byTooltip('播放队列'));
+    expect(player.positions.hasListener, isFalse);
+    await player.seek(const Duration(seconds: 18));
+    await tap(tester, find.byTooltip('关闭队列'));
+    expect(player.positions.hasListener, isTrue);
+    expect(tester.widget<Slider>(slider).value, 18000);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    expect(player.positions.hasListener, isFalse);
+    await player.seek(const Duration(seconds: 23));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(player.positions.hasListener, isTrue);
+    expect(tester.widget<Slider>(slider).value, 23000);
+    await player.stop();
+    await tester.pumpAndSettle();
+    expect(player.positions.hasListener, isFalse);
+    expect(slider, findsNothing);
+  });
+
+  testWidgets('窗口临界宽度和大字下，未知时长与窄屏底栏不显示进度或订阅', (tester) async {
+    player.duration = null;
+    await launch(
+      tester,
+      size: const Size(816, 600),
+      platform: TargetPlatform.windows,
+      large: true,
+    );
+    expect(player.positions.hasListener, isFalse);
+    expect(find.byType(Slider), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    player.duration = const Duration(minutes: 3);
+    tester.view.physicalSize = const Size(760, 600);
+    await tester.pumpAndSettle();
+    expect(find.byType(Slider).hitTestable(), findsOneWidget);
+    expect(player.positions.hasListener, isTrue);
+    tester.view.physicalSize = const Size(759, 600);
+    await tester.pumpAndSettle();
+    expect(find.byType(Slider), findsNothing);
+    expect(player.positions.hasListener, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('桌面迷你播放器在应用内拖动、控制同一队列、展开和重新停靠', (tester) async {
     await launch(
       tester,
@@ -239,7 +301,9 @@ void main() {
     );
     final detach = find.byTooltip('悬浮迷你播放器');
     final grip = find.byTooltip('拖动迷你播放器');
+    expect(player.positions.hasListener, isTrue);
     await tap(tester, detach);
+    expect(player.positions.hasListener, isFalse);
     final before = tester.getCenter(grip);
     await tester.drag(grip, const Offset(-240, -170));
     await tester.pumpAndSettle();
@@ -254,6 +318,7 @@ void main() {
     expect(find.byTooltip('沉浸歌词'), findsOneWidget);
     await tap(tester, find.byTooltip('收起播放器'));
     await tap(tester, find.byTooltip('停靠到底栏'));
+    expect(player.positions.hasListener, isTrue);
     expect(detach, findsOneWidget);
     expect(grip, findsNothing);
     await tap(tester, detach);

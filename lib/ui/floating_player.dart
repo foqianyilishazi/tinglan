@@ -55,15 +55,7 @@ class _DockableMiniState extends State<_DockableMini> {
             child: Container(
               key: _barKey,
               width: 468,
-              // Unlike the dock this can sit over text and toolbar icons.
-              decoration: _glass(context).copyWith(
-                gradient: LinearGradient(
-                  colors: [
-                    context.colors.surface,
-                    context.colors.surfaceContainer,
-                  ],
-                ),
-              ),
+              decoration: _glass(context),
               padding: const EdgeInsets.all(8),
               child: Material(
                 type: MaterialType.transparency,

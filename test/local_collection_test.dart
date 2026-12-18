@@ -19,6 +19,8 @@ class _Player extends Fake with ChangeNotifier implements RestorablePlayer {
   @override
   Track? get current => index < 0 ? null : tracks[index];
   @override
+  Duration? get duration => current?.duration;
+  @override
   bool get playing => current != null;
   @override
   bool get busy => false;

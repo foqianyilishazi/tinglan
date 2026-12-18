@@ -20,18 +20,21 @@ class SearchPage extends StatefulWidget {
     required this.gateway,
     required this.initialSource,
     this.service,
+    this.autofocus = false,
   });
   final Library library;
   final Player player;
   final Gateway gateway;
   final MusicSource initialSource;
   final ServiceProfile? service;
+  final bool autofocus;
   @override
   State<SearchPage> createState() => _SearchPageState();
 }
 
 class _SearchPageState extends State<SearchPage> {
   final _input = TextEditingController();
+  final _focus = FocusNode();
   late MusicSource _source = widget.initialSource;
   Future<List<Track>>? _request;
   SongPages? _pages;
@@ -59,8 +62,19 @@ class _SearchPageState extends State<SearchPage> {
 
   @override
   void dispose() {
+    _focus.dispose();
     _input.dispose();
     super.dispose();
+  }
+
+  // A suggestion is editable, never a request or a server-provided trend.
+  void _prefill(String term) {
+    _input.value = TextEditingValue(
+      text: term,
+      selection: TextSelection.collapsed(offset: term.length),
+    );
+    setState(_reset);
+    _focus.requestFocus();
   }
 
   void _submit() {
@@ -93,6 +107,8 @@ class _SearchPageState extends State<SearchPage> {
         SliverToBoxAdapter(
           child: TextField(
             controller: _input,
+            focusNode: _focus,
+            autofocus: widget.autofocus,
             textInputAction: TextInputAction.search,
             onSubmitted: (_) => _submit(),
             onChanged: (_) => setState(_reset),
@@ -103,10 +119,14 @@ class _SearchPageState extends State<SearchPage> {
                 _ => '歌名、歌手或专辑',
               },
               filled: true,
-              fillColor: context.colors.surfaceContainerLowest,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide.none,
+              fillColor: context.colors.surfaceContainerHigh,
+              hintStyle: TextStyle(color: context.colors.onSurfaceVariant),
+              contentPadding: const EdgeInsets.symmetric(vertical: 14),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(17),
+                borderSide: MediaQuery.highContrastOf(context)
+                    ? BorderSide(color: context.colors.onSurfaceVariant)
+                    : BorderSide.none,
               ),
               prefixIcon: const Icon(Icons.search_rounded),
               suffixIcon: _input.text.isEmpty
@@ -117,25 +137,45 @@ class _SearchPageState extends State<SearchPage> {
                         _input.clear();
                         setState(_reset);
                       },
-                      icon: const Icon(Icons.close_rounded),
+                      icon: const Icon(Icons.cancel_rounded, size: 20),
                     ),
             ),
           ),
         ),
         if (_sources.length > 1)
           SliverToBoxAdapter(
-            child: TabBar(
-              isScrollable: true,
-              tabAlignment: TabAlignment.start,
-              labelPadding: const EdgeInsets.symmetric(horizontal: 12),
-              tabs: [for (final source in _sources) Tab(text: _label(source))],
-              onTap: (i) {
-                if (_source == _sources[i]) return;
-                setState(() {
-                  _source = _sources[i];
-                  _reset();
-                });
-              },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: TabBar(
+                // Re-center the selected source on resize without discarding
+                // the query, controller or results above this scroll strip.
+                key: ValueKey((
+                  MediaQuery.sizeOf(context).width,
+                  MediaQuery.textScalerOf(context),
+                )),
+                isScrollable: true,
+                tabAlignment: TabAlignment.start,
+                indicatorSize: TabBarIndicatorSize.tab,
+                indicatorPadding: const EdgeInsets.symmetric(vertical: 6),
+                indicator: ShapeDecoration(
+                  color: context.colors.primaryContainer,
+                  shape: const StadiumBorder(),
+                ),
+                labelColor: context.colors.onPrimaryContainer,
+                labelPadding: EdgeInsets.symmetric(
+                  horizontal: MediaQuery.sizeOf(context).width < 500 ? 7 : 12,
+                ),
+                tabs: [
+                  for (final source in _sources) Tab(text: _label(source)),
+                ],
+                onTap: (i) {
+                  if (_source == _sources[i]) return;
+                  setState(() {
+                    _source = _sources[i];
+                    _reset();
+                  });
+                },
+              ),
             ),
           ),
         if (_local)
@@ -154,12 +194,17 @@ class _SearchPageState extends State<SearchPage> {
             library: widget.library,
             player: widget.player,
           )
+        else if (_request == null && _query.isEmpty)
+          SliverToBoxAdapter(
+            child: _SearchInvitation(
+              source: _label(_source),
+              onSuggest: widget.gateway.server == null ? _prefill : null,
+            ),
+          )
         else if (_request == null)
           _message(
-            _query.isEmpty
-                ? '输入关键词，在${_label(_source)}搜索。'
-                : '仅将本次搜索词发送给当前音乐服务。',
-            action: _query.isEmpty ? null : '搜索${_label(_source)}',
+            '仅将本次搜索词发送给当前音乐服务。',
+            action: '搜索${_label(_source)}',
             onTap: _submit,
           )
         else
@@ -227,9 +272,9 @@ class _SearchPageState extends State<SearchPage> {
                 Icon(
                   _local
                       ? Icons.library_music_rounded
-                      : Icons.graphic_eq_rounded,
-                  size: 58,
-                  color: context.colors.primary,
+                      : Icons.search_off_rounded,
+                  size: 48,
+                  color: context.colors.onSurfaceVariant,
                 ),
                 const SizedBox(height: 16),
               ],
@@ -246,4 +291,114 @@ class _SearchPageState extends State<SearchPage> {
           ),
         ),
       );
+}
+
+class _SearchInvitation extends StatelessWidget {
+  const _SearchInvitation({required this.source, required this.onSuggest});
+
+  final String source;
+  final ValueChanged<String>? onSuggest;
+  static const _ideas = [
+    ('晚风', Icons.air_rounded),
+    ('日落', Icons.wb_twilight_rounded),
+    ('雨天', Icons.umbrella_rounded),
+    ('海边', Icons.waves_rounded),
+  ];
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final wide = box.maxWidth >= 540;
+      final inset = wide ? 32.0 : 18.0;
+      final clear =
+          MediaQuery.highContrastOf(context) ||
+          box.maxWidth < MediaQuery.textScalerOf(context).scale(14) * 17;
+      final paper = context.colors.surface;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: double.infinity,
+            constraints: BoxConstraints(
+              minHeight: (box.maxWidth * .3).clamp(168, 254),
+            ),
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(24),
+              image: DecorationImage(
+                image: horizonArt(context),
+                fit: BoxFit.cover,
+                alignment: const Alignment(0, .46),
+              ),
+            ),
+            child: Container(
+              alignment: Alignment.centerLeft,
+              padding: EdgeInsets.fromLTRB(
+                inset,
+                24,
+                clear ? inset : box.maxWidth * (wide ? .5 : .33),
+                24,
+              ),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    paper.withValues(alpha: .88),
+                    paper.withValues(alpha: .76),
+                    paper.withValues(alpha: clear ? .76 : 0),
+                  ],
+                  stops: [0, wide ? .38 : .54, wide ? .62 : .86],
+                ),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '想听什么？',
+                    style: TextStyle(
+                      fontSize: wide ? 34 : 24,
+                      fontWeight: FontWeight.w800,
+                      height: 1.25,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '输入关键词，在$source搜索。',
+                    style: TextStyle(fontSize: wide ? 16 : 14, height: 1.5),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (onSuggest case final suggest?) ...[
+            const SizedBox(height: 24),
+            Text(
+              '试试这些词',
+              style: context.type.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: wide ? 10 : 6,
+              runSpacing: 6,
+              children: [
+                for (final (term, icon) in _ideas)
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      backgroundColor: context.colors.surfaceContainerHigh,
+                      foregroundColor: context.colors.onSurface,
+                      padding: EdgeInsets.symmetric(horizontal: wide ? 18 : 9),
+                    ),
+                    onPressed: () => suggest(term),
+                    icon: Icon(icon, color: context.colors.primary, size: 20),
+                    label: Text(term),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      );
+    },
+  );
 }

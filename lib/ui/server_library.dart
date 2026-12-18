@@ -33,83 +33,53 @@ class ServerShortcuts extends StatelessWidget {
   const ServerShortcuts({
     super.key,
     required this.onSelect,
-    required this.name,
-    this.extended = false,
+    required this.sections,
   });
   final ValueChanged<ServerSection> onSelect;
-  final String name;
-  final bool extended;
+  final List<ServerSection> sections;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
-      final roomy = box.maxWidth >= 510;
-      return TideBanner(
-        child: Padding(
-          padding: EdgeInsets.all(roomy ? 28 : 18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Align(
-                alignment: Alignment.centerLeft,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    name,
-                    style: TextStyle(
-                      fontSize: roomy ? 34 : 25,
-                      height: 1.15,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -.6,
-                      color: Colors.white,
-                      shadows: const [
-                        Shadow(color: Color(0x44303751), blurRadius: 8),
-                      ],
-                    ),
+      final colors = context.colors;
+      final scale = MediaQuery.textScalerOf(context).scale(12);
+      final columns = (box.maxWidth / (scale * 4 + 6)).floor().clamp(
+        1,
+        sections.length,
+      );
+      return Wrap(
+        alignment: WrapAlignment.center,
+        children: [
+          for (final section in sections)
+            SizedBox(
+              width: box.maxWidth / columns,
+              child: TextButton(
+                onPressed: () => onSelect(section),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
                   ),
                 ),
-              ),
-              SizedBox(height: roomy ? 32 : 22),
-              Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                children: [
-                  for (final section in [
-                    ServerSection.songs,
-                    ServerSection.playlists,
-                    if (extended) ...[
-                      ServerSection.stars,
-                      ServerSection.albums,
-                      ServerSection.artists,
-                    ],
-                  ])
-                    FilledButton.icon(
-                      onPressed: () => onSelect(section),
-                      icon: Icon(section.icon, size: 19),
-                      label: Text(section.label),
-                      style: FilledButton.styleFrom(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: roomy ? 19 : 12,
-                        ),
-                        minimumSize: const Size(48, 44),
-                        backgroundColor: section == ServerSection.songs
-                            ? Colors.white
-                            : const Color(0xd11a3495),
-                        foregroundColor: section == ServerSection.songs
-                            ? const Color(0xff1642ce)
-                            : Colors.white,
-                        textStyle: context.type.labelLarge?.copyWith(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 14,
-                        ),
-                        side: const BorderSide(color: Color(0x66ffffff)),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(section.icon, size: 24),
+                    const SizedBox(height: 5),
+                    Text(
+                      section.label,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: colors.onSurface,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                ],
+                  ],
+                ),
               ),
-            ],
-          ),
-        ),
+            ),
+        ],
       );
     },
   );

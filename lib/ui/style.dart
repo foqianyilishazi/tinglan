@@ -6,9 +6,9 @@ import '../core/track.dart';
 
 ThemeData playerTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
-  final paper = dark ? const Color(0xff091221) : const Color(0xfff4f7fc);
+  final paper = dark ? const Color(0xff111216) : const Color(0xfffcfcfe);
   final accent = dark ? const Color(0xff90bcff) : const Color(0xff2857ed);
-  final panel = dark ? const Color(0xff162439) : Colors.white;
+  final panel = dark ? const Color(0xff1c1e24) : Colors.white;
   final scheme =
       ColorScheme.fromSeed(
         seedColor: const Color(0xff285bfa),
@@ -27,18 +27,18 @@ ThemeData playerTheme(Brightness brightness) {
         surfaceContainerLowest: panel,
         surfaceContainerLow: panel,
         surfaceContainer: dark
-            ? const Color(0xff1b2a40)
-            : const Color(0xffe7edf6),
+            ? const Color(0xff252730)
+            : const Color(0xffedf0f6),
         surfaceContainerHigh: dark
-            ? const Color(0xff213249)
-            : const Color(0xffeff4fc),
-        onSurface: dark ? const Color(0xfff2f7ff) : const Color(0xff101c33),
+            ? const Color(0xff2b2e38)
+            : const Color(0xfff3f5fa),
+        onSurface: dark ? const Color(0xfff2f7ff) : const Color(0xff151721),
         onSurfaceVariant: dark
-            ? const Color(0xffa5b6cf)
-            : const Color(0xff56667f),
+            ? const Color(0xffb7bbc8)
+            : const Color(0xff5b6274),
         outlineVariant: dark
-            ? const Color(0xff2a3b54)
-            : const Color(0xffdfe6f1),
+            ? const Color(0xff363944)
+            : const Color(0xffe3e5ed),
       );
   final outline = OutlineInputBorder(
     borderRadius: BorderRadius.circular(17),
@@ -162,55 +162,6 @@ class Wordmark extends StatelessWidget {
   );
 }
 
-/// The artwork stays on the trailing edge, independent of text height.
-class TideBanner extends StatelessWidget {
-  const TideBanner({super.key, required this.child});
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    const shade = Color(0xff163bbc);
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(26),
-      child: ColoredBox(
-        color: shade,
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: AspectRatio(
-                  aspectRatio: 1.88,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      Image.asset(
-                        'assets/brand/tide.jpg',
-                        alignment: const Alignment(0, .1),
-                        fit: BoxFit.cover,
-                        excludeFromSemantics: true,
-                      ),
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            colors: [shade, shade.withValues(alpha: .22)],
-                            stops: const [0, .72],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            child,
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 extension Palette on BuildContext {
   ColorScheme get colors => Theme.of(this).colorScheme;
   TextTheme get type => Theme.of(this).textTheme;
@@ -222,21 +173,55 @@ String clock(Duration? duration) {
   return '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
 }
 
-class Cover extends StatelessWidget {
+class Cover extends StatefulWidget {
   const Cover(this.track, {super.key, this.gateway, this.size = 50});
   final Track track;
   final Gateway? gateway;
   final double size;
 
   @override
-  Widget build(BuildContext context) {
-    final fallback = Sleeve(track.key, size: size);
-    final service = gateway;
+  State<Cover> createState() => _CoverState();
+}
+
+class _CoverState extends State<Cover> {
+  // A tall window can hold more rows than the gateway's 12-cover LRU.
+  // Don't refetch every visible cover when only the controls have changed.
+  (Gateway, String, String, String?)? _source;
+  Future<Uint8List?>? _art;
+
+  @override
+  void initState() {
+    super.initState();
+    _bind();
+  }
+
+  @override
+  void didUpdateWidget(Cover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _bind();
+  }
+
+  void _bind() {
+    final service = widget.gateway;
+    final track = widget.track;
     if (track.source == MusicSource.local ||
         service == null ||
-        !service.configured) {
-      return fallback;
+        !service.canAccess(track)) {
+      _source = null;
+      _art = null;
+      return;
     }
+    final source = (service, service.address(), track.key, track.artworkId);
+    if (_source == source) return;
+    _source = source;
+    _art = service.artwork(track);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final size = widget.size;
+    final fallback = Sleeve(widget.track.key, size: size);
+    if (_art == null) return fallback;
     final pixels = (size * MediaQuery.devicePixelRatioOf(context))
         .round()
         .clamp(48, 840);
@@ -245,7 +230,7 @@ class Cover extends StatelessWidget {
       child: ClipRRect(
         borderRadius: BorderRadius.circular(size > 100 ? 22 : 11),
         child: FutureBuilder<Uint8List?>(
-          future: service.artwork(track),
+          future: _art,
           builder: (context, snapshot) {
             final data = snapshot.connectionState == ConnectionState.done
                 ? snapshot.data
@@ -286,8 +271,7 @@ class RecordArt extends CustomPainter {
       RecordArt(id.codeUnits.fold(0, (a, b) => (a * 31 + b) & 0x7fffffff));
   List<Color> get colors => swatches[seed % swatches.length];
   final int seed;
-  // A miniature landscape of light, sun and flowing ribbons. Each song keeps
-  // the same palette and composition at thumbnail and now-playing sizes.
+  // PlayerBackdrop uses the same palette when the track has no cover.
   static const swatches = [
     [Color(0xff2333be), Color(0xff43bfff), Color(0xffa7fff2)],
     [Color(0xff811758), Color(0xffff6e81), Color(0xffffdeb1)],
@@ -300,17 +284,119 @@ class RecordArt extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     const rect = Rect.fromLTWH(0, 0, 300, 300);
-    final p = Paint();
     canvas.scale(size.width / 300, size.height / 300);
     canvas.drawRect(
       rect,
-      p
+      Paint()
         ..shader = LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
           colors: colors,
         ).createShader(rect),
     );
+    // Vary layout independently from the palette, even for consecutive IDs.
+    switch ((seed + seed ~/ 37) % 4) {
+      case 0:
+        _sunset(canvas);
+      case 1:
+        _peaks(canvas);
+      case 2:
+        _orbit(canvas);
+      default:
+        _surf(canvas);
+    }
+  }
+
+  void _sunset(Canvas canvas) {
+    final x = 104.0 + seed ~/ 13 % 96;
+    canvas.drawCircle(Offset(x, 144), 90, Paint()..color = colors.last);
+    const sea = Rect.fromLTWH(0, 164, 300, 136);
+    canvas.drawRect(
+      sea,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [colors[1], colors.first],
+        ).createShader(sea),
+    );
+    final glint = Paint()..color = colors.last;
+    for (var i = 0; i < 9; i++) {
+      final width = 134.0 - i * 14;
+      final dx = 14 * math.sin(i * 5 + seed);
+      canvas.drawRect(
+        Rect.fromLTWH(x + dx - width / 2, 174 + i * 13, width, 6 - i / 2),
+        glint,
+      );
+    }
+  }
+
+  void _peaks(Canvas canvas) {
+    canvas.drawCircle(
+      Offset(210, 70.0 + seed ~/ 17 % 45),
+      34,
+      Paint()..color = colors.last,
+    );
+    final x = 75.0 + seed ~/ 7 % 65;
+    final ridge = Path()
+      ..moveTo(0, 202)
+      ..lineTo(x, 54)
+      ..lineTo(226, 196)
+      ..lineTo(300, 141)
+      ..lineTo(300, 300)
+      ..lineTo(0, 300)
+      ..close();
+    canvas.drawPath(
+      ridge,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [colors.first, colors[1]],
+        ).createShader(ridge.getBounds()),
+    );
+    canvas.drawPath(
+      Path()
+        ..moveTo(x, 54)
+        ..lineTo(x - 15, 140)
+        ..lineTo(x, 126)
+        ..lineTo(x + 12, 160)
+        ..lineTo(226, 196)
+        ..close(),
+      Paint()..color = colors.last,
+    );
+    canvas.drawPath(
+      Path()
+        ..moveTo(0, 208)
+        ..lineTo(98, 257)
+        ..lineTo(300, 156)
+        ..lineTo(300, 300)
+        ..lineTo(0, 300)
+        ..close(),
+      Paint()..color = colors.first,
+    );
+  }
+
+  void _orbit(Canvas canvas) {
+    const center = Offset(150, 150);
+    final ink = Paint()
+      ..color = colors.first
+      ..style = PaintingStyle.stroke;
+    final start = (seed % 360) * math.pi / 180;
+    for (var i = 0; i < 7; i++) {
+      canvas.drawArc(
+        Rect.fromCircle(center: center, radius: 43 + 16.0 * i),
+        start + i * .47,
+        math.pi * 1.52,
+        false,
+        ink..strokeWidth = 15.0 - i,
+      );
+    }
+    canvas.drawCircle(center, 25, Paint()..color = colors.last);
+  }
+
+  void _surf(Canvas canvas) {
+    final p = Paint();
     final x = 70.0 + (seed ~/ 7 % 165);
     final y = 76.0 + (seed ~/ 31 % 60);
     canvas.drawCircle(
