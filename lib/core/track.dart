@@ -33,6 +33,8 @@ class Track {
     this.discNumber,
     this.fileFormat,
     this.bitrateKbps,
+    this.starred = false,
+    this.playlistIndex,
     this.playlistAddedAt,
     this.duration,
     this.source = MusicSource.local,
@@ -47,6 +49,10 @@ class Track {
   final String album;
   final int? trackNumber;
   final int? discNumber;
+  final bool starred;
+
+  /// Index in the original server playlist (before filtering and sorting).
+  final int? playlistIndex;
 
   // Source metadata only. Never infer the decoder output or claim lossless
   // playback based on an extension, a remote query string or a cache name.
@@ -108,6 +114,9 @@ class Track {
     album: row['album'] as String? ?? '',
     trackNumber: positiveTrackNumber(row['trackNumber']),
     discNumber: positiveTrackNumber(row['discNumber']),
+    fileFormat: row['fileFormat'] as String?,
+    bitrateKbps: row['bitrateKbps'] as int?,
+    starred: row['starred'] == true,
     path: path ?? row['path'] as String?,
     artworkId: row['artworkId']?.toString() ?? row['pic_id']?.toString(),
     lyricId: row['lyricId']?.toString() ?? row['lyric_id']?.toString(),

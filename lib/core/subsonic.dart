@@ -6,12 +6,15 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:http/http.dart' as http;
 
 import 'music_server.dart';
 import 'track.dart';
 
 export 'music_server.dart' show ServerPlaylist;
+
+part 'subsonic_browse.dart';
 
 /// A single authenticated Subsonic / Navidrome session. Only a scoped resource
 /// ID reaches the library; stream URLs and credentials belong to this session.
@@ -40,11 +43,30 @@ class SubsonicClient extends LibraryServer {
   final Duration timeout;
   final _random = Random.secure();
   late final String scope = serverScope(base, username);
+  late final SubsonicCatalog catalog = SubsonicCatalog._(this);
+
+  final starsRevision = ValueNotifier(0);
+  final playlistsRevision = ValueNotifier(0);
+  final _writes = <String>{};
+  final _stars = <String, bool>{};
+  bool _allStarsKnown = false;
+  int _starsRequest = 0;
+
+  // IDs and owner names alone do not identify a server. Mark the actual
+  // objects we issued, without retaining old responses when the UI lets go.
+  final _issued = Expando<bool>();
+  final _editable = <String>{};
+  int _listsRequest = 0;
 
   @override
   void close() {
+    if (_closed) return;
     _closed = true;
     _password = '';
+    _stars.clear();
+    _editable.clear();
+    starsRevision.dispose();
+    playlistsRevision.dispose();
     for (final client in _pending.toList()) {
       client.close();
     }
@@ -137,35 +159,179 @@ class SubsonicClient extends LibraryServer {
     return _songs(_rows(response['randomSongs'], 'song'), scope);
   }
 
+  // A read never issues a revision. Successful edits synchronise the queue,
+  // search results and any open detail page without mutating their snapshots.
+  bool isStarred(Track song) =>
+      owns(song) && (_stars[song.id] ?? (!_allStarsKnown && song.starred));
+
+  Future<List<Track>> starredSongs() async {
+    final request = ++_starsRequest;
+    final revision = starsRevision.value;
+    final bytes = await _request('getStarred2', const {});
+    final prefix = scope;
+    final songs = bytes.length > 256 * 1024
+        ? await Isolate.run(() => _starredSongs(bytes, prefix))
+        : _starredSongs(bytes, prefix);
+    if (_closed) throw const MusicError('音乐服务已断开');
+    if (request == _starsRequest && revision == starsRevision.value) {
+      _stars
+        ..clear()
+        ..addEntries(songs.map((song) => MapEntry(song.id, true)));
+      _allStarsKnown = true;
+    }
+    return songs;
+  }
+
+  static List<Track> _starredSongs(Uint8List bytes, String scope) {
+    final rows = _rows(_decode(bytes)['starred2'], 'song');
+    final songs = _songs(rows, scope, starred: true);
+    if (rows.isNotEmpty && songs.isEmpty) {
+      throw const MusicError('服务器返回的收藏歌曲格式不正确');
+    }
+    return songs;
+  }
+
+  Future<void> setStarred(Track song, bool value) =>
+      _write('song:${song.id}', starsRevision, () async {
+        await _api(value ? 'star' : 'unstar', {'id': _songId(song)});
+        if (!_closed) _stars[song.id] = value;
+      });
+
+  String _songId(Track song) {
+    if (!owns(song)) throw const MusicError('请先连接这首歌所属的音乐服务器');
+    return song.id.substring(scope.length + 1);
+  }
+
+  // Never retry a write automatically: a timed-out add may have succeeded.
+  Future<void> _write(
+    String key,
+    ValueNotifier<int> revision,
+    Future<void> Function() action,
+  ) async {
+    if (_closed) throw const MusicError('音乐服务已断开');
+    if (!_writes.add(key)) throw const MusicError('正在保存上一次修改，请稍候');
+    try {
+      await action();
+      if (_closed) throw const MusicError('音乐服务已断开');
+      revision.value++;
+    } finally {
+      _writes.remove(key);
+    }
+  }
+
   @override
   Future<List<ServerPlaylist>> playlists() async {
     // Omitting username gets the current user's visible lists without admin rights.
+    final request = ++_listsRequest;
+    final revision = playlistsRevision.value;
     final response = await _api('getPlaylists');
     final rows = _rows(response['playlists'], 'playlist');
     final lists = <ServerPlaylist>[];
     final seen = <String>{};
+    final editable = <String>{};
     for (final row in rows.whereType<Map>()) {
       final id = _id(row['id']);
       final name = _text(row['name']);
       if (id == null || name == null || !seen.add(id)) continue;
       final count = int.tryParse('${row['songCount']}');
-      lists.add(
-        ServerPlaylist(
-          id: id,
-          name: name,
-          owner: _text(row['owner']),
-          songCount: count != null && count >= 0 ? count : null,
-        ),
+      final list = ServerPlaylist(
+        id: id,
+        name: name,
+        owner: _text(row['owner']),
+        songCount: count != null && count >= 0 ? count : null,
       );
+      lists.add(list);
+      if (list.owner == username && !_readOnly(row)) {
+        _issued[list] = true;
+        editable.add(id);
+      }
     }
     if (rows.isNotEmpty && lists.isEmpty) {
       throw const MusicError('服务器返回的播放列表格式不正确');
     }
+    if (!_closed &&
+        request == _listsRequest &&
+        revision == playlistsRevision.value) {
+      _editable
+        ..clear()
+        ..addAll(editable);
+    }
     return lists;
   }
 
+  bool canEdit(ServerPlaylist list) =>
+      !_closed && _issued[list] == true && _editable.contains(list.id);
+
+  Future<void> createPlaylist(String name, {Track? song}) =>
+      _write('create', playlistsRevision, () async {
+        await _api('createPlaylist', {
+          'name': _playlistName(name),
+          if (song != null) 'songId': _songId(song),
+        });
+      });
+
+  Future<void> _edit(ServerPlaylist list, Future<void> Function() action) =>
+      _write('playlist:${list.id}', playlistsRevision, () async {
+        if (!canEdit(list)) throw _notWritable;
+        await action();
+      });
+
+  Future<void> renamePlaylist(ServerPlaylist list, String name) =>
+      _edit(list, () async {
+        await _api('updatePlaylist', {
+          'playlistId': list.id,
+          'name': _playlistName(name),
+        });
+      });
+
+  Future<void> deletePlaylist(ServerPlaylist list) => _edit(list, () async {
+    await _api('deletePlaylist', {'id': list.id});
+    _editable.remove(list.id);
+  });
+
+  Future<void> addToPlaylist(ServerPlaylist list, Track song) =>
+      _edit(list, () async {
+        await _api('updatePlaylist', {
+          'playlistId': list.id,
+          'songIdToAdd': _songId(song),
+        });
+      });
+
+  /// [index] refers to the unsorted, visible [original] list. Subsonic only
+  /// accepts raw positions, so re-read and compare every occurrence before
+  /// removing one. This is not an atomic compare-and-swap on the server.
+  Future<void> removeFromPlaylist(
+    ServerPlaylist list,
+    List<Track> original,
+    int index,
+  ) => _edit(list, () async {
+    if (index < 0 || index >= original.length || !owns(original[index])) {
+      throw const MusicError('请选择此播放列表中的歌曲');
+    }
+    final snapshot = List<Track>.of(original);
+    final fresh = await _readPlaylist(list.id, editor: username);
+    if (!canEdit(list)) throw _notWritable;
+    const stale = MusicError('服务器播放列表已变化，请刷新后重新选择');
+    if (snapshot.length != fresh.length) throw stale;
+    for (var i = 0; i < fresh.length; i++) {
+      final a = snapshot[i];
+      final b = fresh[i];
+      if (a.key != b.key ||
+          a.playlistIndex != b.playlistIndex ||
+          a.playlistAddedAt != b.playlistAddedAt) {
+        throw stale;
+      }
+    }
+    await _api('updatePlaylist', {
+      'playlistId': list.id,
+      'songIndexToRemove': fresh[index].playlistIndex!.toString(),
+    });
+  });
+
   @override
-  Future<List<Track>> playlistSongs(String id) async {
+  Future<List<Track>> playlistSongs(String id) => _readPlaylist(id);
+
+  Future<List<Track>> _readPlaylist(String id, {String? editor}) async {
     final playlistId = _id(id);
     if (playlistId == null) throw const MusicError('无效的播放列表编号');
     final bytes = await _request('getPlaylist', {'id': playlistId});
@@ -173,16 +339,28 @@ class SubsonicClient extends LibraryServer {
     // without capturing the session or returning the intermediate JSON tree.
     final prefix = scope;
     final result = bytes.length > 256 * 1024
-        ? await Isolate.run(() => _playlistSongs(bytes, playlistId, prefix))
-        : _playlistSongs(bytes, playlistId, prefix);
+        ? await Isolate.run(
+            () => _playlistSongs(bytes, playlistId, prefix, editor),
+          )
+        : _playlistSongs(bytes, playlistId, prefix, editor);
     if (_closed) throw const MusicError('音乐服务已断开');
     return result;
   }
 
-  static List<Track> _playlistSongs(Uint8List bytes, String id, String scope) {
+  static List<Track> _playlistSongs(
+    Uint8List bytes,
+    String id,
+    String scope,
+    String? editor,
+  ) {
     final list = _decode(bytes)['playlist'];
     if (list is! Map || (list['id'] != null && _id(list['id']) != id)) {
       throw const MusicError('服务器未返回对应的播放列表');
+    }
+    if (editor != null &&
+        (_readOnly(list) ||
+            (list.containsKey('owner') && _text(list['owner']) != editor))) {
+      throw _notWritable;
     }
     final rows = _rows(list, 'entry');
     if (rows.isEmpty && (int.tryParse('${list['songCount']}') ?? 0) > 0) {
@@ -207,7 +385,7 @@ class SubsonicClient extends LibraryServer {
     r'(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$',
   );
 
-  static DateTime? _playlistAddedAt(Object? value) {
+  static DateTime? _parseDate(Object? value) {
     if (value is! String) return null;
     final match = _timestamp.firstMatch(value);
     if (match == null) return null;
@@ -222,11 +400,14 @@ class SubsonicClient extends LibraryServer {
     List rows,
     String scope, {
     bool keepRepeats = false,
+    bool starred = false,
   }) {
     final seen = <String>{};
     final songs = <Track>[];
-    for (final row in rows.whereType<Map>()) {
-      if (row['isDir'] == true || row['isVideo'] == true) continue;
+    for (final (index, row) in rows.indexed) {
+      if (row is! Map || row['isDir'] == true || row['isVideo'] == true) {
+        continue;
+      }
       final id = _id(row['id']);
       final title = _text(row['title']);
       if (id == null || title == null || (!keepRepeats && !seen.add(id))) {
@@ -244,8 +425,13 @@ class SubsonicClient extends LibraryServer {
           bitrateKbps: int.tryParse(row['bitRate'].toString()),
           trackNumber: positiveTrackNumber(row['track']),
           discNumber: positiveTrackNumber(row['discNumber']),
+          starred:
+              starred ||
+              row['starred'] == true ||
+              _parseDate(row['starred']) != null,
+          playlistIndex: keepRepeats ? index : null,
           playlistAddedAt: keepRepeats
-              ? _playlistAddedAt(row['playlistAddedAt'])
+              ? _parseDate(row['playlistAddedAt'])
               : null,
           duration: seconds != null && seconds > 0 && seconds <= 86400
               ? trackDuration(seconds * 1000)
@@ -266,9 +452,8 @@ class SubsonicClient extends LibraryServer {
 
   @override
   Future<Playable> resolve(Track track) async {
-    if (!owns(track)) throw const MusicError('请先连接这首歌所属的音乐服务器');
     return (
-      uri: _url('stream', {'id': track.id.substring(scope.length + 1)}),
+      uri: _url('stream', {'id': _songId(track)}),
       duration: track.duration,
     );
   }
@@ -322,6 +507,17 @@ class SubsonicClient extends LibraryServer {
     });
   }
 
+  // A lost write response does not tell us whether the server applied it.
+  // Do not suggest replaying a potentially non-idempotent playlist edit.
+  MusicError _transportError(String method, String message) => switch (method) {
+    'star' ||
+    'unstar' ||
+    'createPlaylist' ||
+    'updatePlaylist' ||
+    'deletePlaylist' => const MusicError('连接中断，服务器可能已保存修改，请先刷新确认'),
+    _ => MusicError(message),
+  };
+
   Future<Uint8List> _request(String method, Map<String, String> params) async {
     if (_closed) throw const MusicError('音乐服务已断开');
     final client = _client();
@@ -337,12 +533,12 @@ class SubsonicClient extends LibraryServer {
     } on MusicError {
       rethrow;
     } on TimeoutException {
-      throw const MusicError('连接服务器超时，请重试');
+      throw _transportError(method, '连接服务器超时，请重试');
     } on HandshakeException {
       throw const MusicError('无法验证服务器的 HTTPS 证书');
     } on Exception {
       // Transport errors may include a complete signed request URI.
-      throw const MusicError('无法连接音乐服务器，请检查地址、网络和证书');
+      throw _transportError(method, '无法连接音乐服务器，请检查地址、网络和证书');
     } finally {
       if (_pending.remove(client)) client.close();
     }
@@ -372,8 +568,11 @@ class SubsonicClient extends LibraryServer {
       throw const MusicError('服务器未返回有效的封面');
     }
     final limit = switch (method) {
-      'getPlaylist' => 16 * 1024 * 1024,
-      'getPlaylists' => 4 * 1024 * 1024,
+      'getPlaylist' ||
+      'getStarred2' ||
+      'getArtists' ||
+      'getAlbum' => 16 * 1024 * 1024,
+      'getPlaylists' || 'getAlbumList2' || 'getArtist' => 4 * 1024 * 1024,
       'getCoverArt' => 2 * 1024 * 1024,
       _ => 1024 * 1024,
     };
@@ -390,6 +589,21 @@ class SubsonicClient extends LibraryServer {
 
 final _urlPrefix = RegExp(r'^(?:[A-Za-z][A-Za-z0-9+.-]*:)?//');
 final _control = RegExp(r'[\x00-\x1f\x7f-\x9f]');
+
+const _notWritable = MusicError('只能编辑当前账号拥有的可写播放列表');
+
+bool _readOnly(Map row) => switch (row['readonly'] ?? row['readOnly']) {
+  null || false || 0 || 'false' || '0' => false,
+  _ => true,
+};
+
+String _playlistName(String value) {
+  final name = value.trim();
+  if (name.isEmpty || name.runes.length > 128 || _control.hasMatch(name)) {
+    throw const MusicError('请输入 1 到 128 个字符的播放列表名称');
+  }
+  return name;
+}
 
 String? _text(Object? value) =>
     value is String && value.trim().isNotEmpty ? value.trim() : null;

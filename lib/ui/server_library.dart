@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import '../core/gateway.dart';
 import '../core/library.dart';
 import '../core/song_pages.dart';
+import '../core/server_index.dart';
 import '../core/music_server.dart';
+import '../core/subsonic.dart';
 import '../core/playlist_order.dart';
 import '../core/track.dart';
 import '../playback/player.dart';
@@ -11,10 +13,16 @@ import 'playlist_sort.dart';
 import 'style.dart';
 import 'tracks.dart';
 
+part 'remote_playlists.dart';
+part 'server_index_view.dart';
+
 enum ServerSection {
   songs('全部音乐', Icons.library_music_rounded),
   playlists('播放列表', Icons.queue_music_rounded),
-  local('本机', Icons.devices_rounded);
+  local('本机', Icons.devices_rounded),
+  stars('我的收藏', Icons.favorite_rounded),
+  albums('专辑', Icons.album_rounded),
+  artists('艺术家', Icons.people_alt_rounded);
 
   const ServerSection(this.label, this.icon);
   final String label;
@@ -26,9 +34,11 @@ class ServerShortcuts extends StatelessWidget {
     super.key,
     required this.onSelect,
     required this.name,
+    this.extended = false,
   });
   final ValueChanged<ServerSection> onSelect;
   final String name;
+  final bool extended;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -67,6 +77,11 @@ class ServerShortcuts extends StatelessWidget {
                   for (final section in [
                     ServerSection.songs,
                     ServerSection.playlists,
+                    if (extended) ...[
+                      ServerSection.stars,
+                      ServerSection.albums,
+                      ServerSection.artists,
+                    ],
                   ])
                     FilledButton.icon(
                       onPressed: () => onSelect(section),
@@ -101,7 +116,13 @@ class ServerShortcuts extends StatelessWidget {
 }
 
 class ServerTabs extends StatelessWidget {
-  const ServerTabs({super.key, required this.selected, required this.onSelect});
+  const ServerTabs({
+    super.key,
+    required this.selected,
+    required this.onSelect,
+    this.extended = false,
+  });
+  final bool extended;
   final ServerSection selected;
   final ValueChanged<ServerSection> onSelect;
 
@@ -110,37 +131,43 @@ class ServerTabs extends StatelessWidget {
     borderRadius: BorderRadius.circular(14),
     color: context.colors.surfaceContainer,
     clipBehavior: Clip.antiAlias,
-    child: Row(
-      children: [
-        for (final section in ServerSection.values)
-          Expanded(
-            child: Semantics(
-              selected: selected == section,
-              button: true,
-              child: Padding(
-                padding: const EdgeInsets.all(4),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(11),
-                  onTap: () => onSelect(section),
-                  child: Ink(
-                    height: 44,
-                    decoration: BoxDecoration(
+    child: LayoutBuilder(
+      builder: (context, box) {
+        final columns = extended && box.maxWidth >= 600 ? 6 : 3;
+        return Wrap(
+          children: [
+            for (final section in ServerSection.values.take(extended ? 6 : 3))
+              SizedBox(
+                width: box.maxWidth / columns,
+                child: Semantics(
+                  selected: selected == section,
+                  button: true,
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: InkWell(
                       borderRadius: BorderRadius.circular(11),
-                      color: selected == section
-                          ? context.colors.surfaceContainerLowest
-                          : null,
-                    ),
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    child: Center(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          section.label,
-                          style: context.type.titleSmall?.copyWith(
-                            fontWeight: FontWeight.bold,
-                            color: selected == section
-                                ? context.colors.primary
-                                : context.colors.onSurfaceVariant,
+                      onTap: () => onSelect(section),
+                      child: Ink(
+                        height: 44,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(11),
+                          color: selected == section
+                              ? context.colors.surfaceContainerLowest
+                              : null,
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Center(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              section.label,
+                              style: context.type.titleSmall?.copyWith(
+                                fontWeight: FontWeight.bold,
+                                color: selected == section
+                                    ? context.colors.primary
+                                    : context.colors.onSurfaceVariant,
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -148,9 +175,9 @@ class ServerTabs extends StatelessWidget {
                   ),
                 ),
               ),
-            ),
-          ),
-      ],
+          ],
+        );
+      },
     ),
   );
 }
@@ -161,11 +188,15 @@ class ServerSongs extends StatefulWidget {
   const ServerSongs({
     super.key,
     required this.pages,
+    this.onIndex,
+    this.indexed = false,
     required this.gateway,
     required this.player,
     required this.library,
   });
   final SongPages pages;
+  final VoidCallback? onIndex;
+  final bool indexed;
   final Gateway gateway;
   final Player player;
   final Library library;
@@ -226,29 +257,41 @@ class _ServerSongsState extends State<ServerSongs> {
     return SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(
-          child: Row(
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Expanded(
-                child: Text(
-                  count,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: context.type.bodyMedium?.copyWith(
-                    color: context.colors.onSurfaceVariant,
-                  ),
+              Text(
+                count,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: context.type.bodyMedium?.copyWith(
+                  color: context.colors.onSurfaceVariant,
                 ),
               ),
-              if (_queueAll)
-                TextButton(
-                  onPressed: () => setState(() => _queueAll = false),
-                  child: const Text('取消'),
-                )
-              else if (songs.isNotEmpty)
-                _PlayAll(onPlay: busy ? null : _playAll),
-              IconButton(
-                tooltip: '刷新曲库',
-                onPressed: busy ? null : () => _load(refresh: true),
-                icon: const Icon(Icons.refresh_rounded),
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (_queueAll)
+                    TextButton(
+                      onPressed: () => setState(() => _queueAll = false),
+                      child: const Text('取消'),
+                    )
+                  else if (songs.isNotEmpty)
+                    _PlayAll(onPlay: busy ? null : _playAll),
+                  if (widget.onIndex != null)
+                    IconButton(
+                      tooltip: '同步曲库',
+                      onPressed: _queueAll ? null : widget.onIndex,
+                      icon: const Icon(Icons.cloud_sync_outlined),
+                    ),
+                  if (!widget.indexed)
+                    IconButton(
+                      tooltip: '刷新曲库',
+                      onPressed: busy ? null : () => _load(refresh: true),
+                      icon: const Icon(Icons.refresh_rounded),
+                    ),
+                ],
               ),
             ],
           ),
@@ -340,11 +383,80 @@ class ServerPlaylists extends StatefulWidget {
 
 class _ServerPlaylistsState extends State<ServerPlaylists> {
   LibraryServer get _client => widget.gateway.server as LibraryServer;
+  SubsonicClient? get _remote =>
+      _client is SubsonicClient ? _client as SubsonicClient : null;
   late Future<List<ServerPlaylist>> _lists = _client.playlists();
   ServerPlaylist? _selected;
+  bool _dirty = false;
+  bool _writing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _remote?.playlistsRevision.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    _remote?.playlistsRevision.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (_selected == null) {
+      _refresh();
+    } else {
+      _dirty = true;
+    }
+  }
+
+  void _back() => setState(() {
+    _selected = null;
+    if (_dirty) _lists = _client.playlists();
+    _dirty = false;
+  });
+
   void _refresh() => setState(() {
     _lists = _client.playlists();
   });
+
+  Future<void> _edit(_Edit action, [ServerPlaylist? list]) async {
+    final client = _remote;
+    if (_writing || client == null) return;
+    setState(() => _writing = true);
+    try {
+      if (action == _Edit.delete) {
+        final yes = await _confirmRemote(
+          context,
+          '删除服务器歌单？',
+          '将从服务器删除「${list!.name}」，其他设备也会看到此变更。不会删除音乐文件。',
+          '删除',
+        );
+        if (!yes || !mounted) return;
+        await client.deletePlaylist(list);
+        widget.gateway.playlistOrders.remove(list.id);
+      } else {
+        final name = await playlistName(
+          context,
+          initial: list?.name,
+          remote: true,
+        );
+        if (name == null || name == list?.name || !mounted) return;
+        if (list == null) {
+          await client.createPlaylist(name);
+        } else {
+          await client.renamePlaylist(list, name);
+        }
+      }
+      if (mounted) notice(context, '服务器歌单已更新');
+    } catch (e) {
+      if (mounted) {
+        notice(context, e is MusicError ? e.message : '无法修改服务器歌单，请刷新后确认');
+      }
+    } finally {
+      if (mounted) setState(() => _writing = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -353,7 +465,7 @@ class _ServerPlaylistsState extends State<ServerPlaylists> {
       return PlaylistDetail(
         list: selected,
         load: _client.playlistSongs,
-        onBack: () => setState(() => _selected = null),
+        onBack: _back,
         gateway: widget.gateway,
         library: widget.library,
         player: widget.player,
@@ -371,6 +483,12 @@ class _ServerPlaylistsState extends State<ServerPlaylists> {
                 ),
               ),
             ),
+            if (_remote != null)
+              IconButton(
+                tooltip: '新建服务器歌单',
+                onPressed: _writing ? null : () => _edit(_Edit.create),
+                icon: const Icon(Icons.add_rounded),
+              ),
             IconButton(
               tooltip: '刷新播放列表',
               onPressed: _refresh,
@@ -407,8 +525,18 @@ class _ServerPlaylistsState extends State<ServerPlaylists> {
           subtitle: subtitle.isEmpty
               ? null
               : Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
-          trailing: const Icon(Icons.chevron_right_rounded),
-          onTap: () => setState(() => _selected = list),
+          trailing: _remote?.canEdit(list) == true
+              ? PopupMenuButton<_Edit>(
+                  tooltip: '管理服务器歌单',
+                  enabled: !_writing,
+                  onSelected: (action) => _edit(action, list),
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: _Edit.rename, child: Text('重命名服务器歌单')),
+                    PopupMenuItem(value: _Edit.delete, child: Text('删除服务器歌单')),
+                  ],
+                )
+              : const Icon(Icons.chevron_right_rounded),
+          onTap: _writing ? null : () => setState(() => _selected = list),
         );
       },
     ),
@@ -446,7 +574,8 @@ Widget _playlistContent<T>(
   },
 );
 
-/// Same ordered, read-only queue for remote catalogs and WebDAV playlist files.
+/// Only a writable Subsonic list may remove an occurrence. Other catalogs
+/// and WebDAV files remain read-only.
 class PlaylistDetail extends StatefulWidget {
   const PlaylistDetail({
     super.key,
@@ -473,6 +602,45 @@ class _PlaylistDetailState extends State<PlaylistDetail> {
       widget.gateway.playlistOrders[widget.list.id] ?? PlaylistOrder.original;
   List<Track>? _source;
   late List<Track> _ordered;
+
+  SubsonicClient? get _remote {
+    final client = widget.gateway.server;
+    return client is SubsonicClient ? client : null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _remote?.playlistsRevision.addListener(_refresh);
+  }
+
+  @override
+  void dispose() {
+    _remote?.playlistsRevision.removeListener(_refresh);
+    super.dispose();
+  }
+
+  Future<void> _remove(List<Track> original, Track song) async {
+    final client = _remote;
+    final list = widget.list;
+    if (client == null || !client.canEdit(list)) return;
+    // Sort produces a view of the same instances. IDs alone are ambiguous.
+    final index = original.indexWhere((item) => identical(item, song));
+    if (index < 0) return;
+    final yes = await _confirmRemote(
+      context,
+      '从服务器歌单移除？',
+      '将从「${list.name}」移除「${song.title}」的这一次收录，不影响其余重复项或当前播放队列。',
+      '移除',
+    );
+    if (!yes || !mounted || !identical(_source, original)) return;
+    try {
+      await client.removeFromPlaylist(list, original, index);
+      if (mounted) notice(context, '已从服务器歌单移除');
+    } catch (e) {
+      if (mounted) notice(context, e is MusicError ? e.message : '移除失败，请刷新后确认');
+    }
+  }
 
   void _sort(PlaylistOrder order) => setState(() {
     _order = order;
@@ -557,6 +725,9 @@ class _PlaylistDetailState extends State<PlaylistDetail> {
         songs,
         widget.player,
         library: widget.library,
+        onRemoveFromServer: _remote?.canEdit(widget.list) == true
+            ? (i) => _remove(source, songs[i])
+            : null,
         gateway: widget.gateway,
       ),
     ];

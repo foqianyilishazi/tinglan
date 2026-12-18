@@ -11,6 +11,7 @@ import 'native.dart';
 import 'playlist_order.dart';
 import 'resume.dart';
 import 'service.dart';
+import 'server_index.dart';
 import 'track.dart';
 
 const audioExtensions = [
@@ -32,7 +33,7 @@ class Playlist {
   final int count;
 }
 
-/// Stores metadata and app-owned files locally. No account or sync state exists.
+/// Stores local tracks, app-owned files and optional account-scoped metadata.
 class Library extends ChangeNotifier {
   Library.open(Directory home)
     : _media = Directory(p.join(home.path, 'music')),
@@ -90,6 +91,8 @@ class Library extends ChangeNotifier {
   final Directory _media;
   final Directory _cache;
   final Database _db;
+  ServerIndex? _serverIndex;
+  ServerIndex get serverIndex => _serverIndex ??= ServerIndex(_db);
   final _favorites = <String>{};
   late List<Track> _tracks;
   late Map<String, Track> _byKey;
@@ -178,10 +181,13 @@ class Library extends ChangeNotifier {
     ]);
   }
 
-  void forgetProfile(ServiceProfile profile) => _saveProfiles(profile.kind, [
-    for (final p in profilesFor(profile.kind))
-      if (p.key != profile.key) p,
-  ]);
+  void forgetProfile(ServiceProfile profile) {
+    final remaining = profilesFor(
+      profile.kind,
+    ).where((p) => p.key != profile.key).toList();
+    if (remaining.isNotEmpty) serverIndex.clear(profile.key);
+    _saveProfiles(profile.kind, remaining);
+  }
 
   void renameProfile(ServiceProfile profile, String name) =>
       _saveProfiles(profile.kind, [
@@ -206,6 +212,9 @@ class Library extends ChangeNotifier {
   }
 
   void forgetService(ServiceKind kind) {
+    for (final profile in profilesFor(kind)) {
+      serverIndex.clear(profile.key);
+    }
     _db.execute(
       "DELETE FROM settings WHERE name=? OR (name='lastService' AND value=?)",
       ['service.${kind.name}', kind.name],
@@ -611,6 +620,7 @@ class Library extends ChangeNotifier {
   @override
   void dispose() {
     importProgress.dispose();
+    _serverIndex?.dispose();
     _db.dispose();
     super.dispose();
   }

@@ -7,6 +7,7 @@ import '../core/gateway.dart';
 import '../core/library.dart';
 import '../core/service.dart';
 import '../core/song_pages.dart';
+import '../core/subsonic.dart';
 import '../core/music_server.dart';
 import '../core/track.dart';
 import '../core/webdav.dart';
@@ -17,6 +18,7 @@ import 'search.dart';
 import 'settings.dart';
 import 'style.dart';
 import 'server_library.dart';
+import 'server_catalog.dart';
 import 'tracks.dart';
 import 'webdav_browser.dart';
 import 'welcome.dart';
@@ -51,6 +53,7 @@ class _ShellState extends State<Shell> {
   bool _choosing = false;
   int _collectionPage = 0;
   ServerSection _section = ServerSection.songs;
+  bool _showIndex = false;
   bool get _hasCatalog => widget.gateway.server is LibraryServer;
   late final _serverSongs = SongPages(widget.gateway.server as LibraryServer);
   MusicSource get _defaultSource => widget.service?.source ?? MusicSource.local;
@@ -70,6 +73,7 @@ class _ShellState extends State<Shell> {
       _page = page;
       _initialSource = source ?? _defaultSource;
       if (page == 2) _collectionPage = 0;
+      _showIndex = false;
       if (section != null) _section = section;
     });
   }
@@ -299,17 +303,33 @@ class _ShellState extends State<Shell> {
       return Column(
         children: [
           ServerTabs(
+            extended: widget.gateway.server is SubsonicClient,
             selected: _section,
-            onSelect: (section) => setState(() => _section = section),
+            onSelect: (section) => setState(() {
+              _showIndex = false;
+              _section = section;
+            }),
           ),
           const SizedBox(height: 8),
           Expanded(
             child: switch (_section) {
+              ServerSection.songs when _showIndex => ServerIndexView(
+                profile: widget.service!.key,
+                gateway: widget.gateway,
+                library: db,
+                player: player,
+                onBack: () => setState(() => _showIndex = false),
+              ),
               ServerSection.songs => CustomScrollView(
                 key: const PageStorageKey('server-songs'),
                 slivers: [
                   ServerSongs(
                     pages: _serverSongs,
+                    onIndex:
+                        widget.gateway.server is SubsonicClient &&
+                            widget.service != null
+                        ? () => setState(() => _showIndex = true)
+                        : null,
                     gateway: widget.gateway,
                     library: db,
                     player: player,
@@ -317,6 +337,18 @@ class _ShellState extends State<Shell> {
                 ],
               ),
               ServerSection.playlists => ServerPlaylists(
+                gateway: widget.gateway,
+                library: db,
+                player: player,
+              ),
+              ServerSection.stars => ServerStars(
+                gateway: widget.gateway,
+                library: db,
+                player: player,
+              ),
+              ServerSection.artists || ServerSection.albums => ServerCatalog(
+                key: ValueKey(_section),
+                artists: _section == ServerSection.artists,
                 gateway: widget.gateway,
                 library: db,
                 player: player,
@@ -355,6 +387,7 @@ class _ShellState extends State<Shell> {
               child: Padding(
                 padding: const EdgeInsets.only(bottom: 20),
                 child: ServerShortcuts(
+                  extended: widget.gateway.server is SubsonicClient,
                   name: widget.service?.title ?? '音乐库',
                   onSelect: (section) => _go(2, section: section),
                 ),

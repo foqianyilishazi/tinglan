@@ -16,6 +16,9 @@ import 'sleep_timer.dart';
 import 'style.dart';
 import 'tracks.dart';
 
+part 'floating_player.dart';
+part 'immersive_lyrics.dart';
+
 // These surfaces sit on the canvas, not over a scrolling list. Tint them
 // directly rather than filtering the entire player on each position tick.
 BoxDecoration _glass(BuildContext context) {
@@ -71,7 +74,22 @@ class MiniPlayer extends StatelessWidget {
     if (track == null) return const SizedBox.shrink();
     final message = player.error ?? (player.busy ? '加载中…' : track.artist);
     final wide = MediaQuery.sizeOf(context).width >= 760;
-    return Center(
+    void expand() => Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => _NowPlaying(player, library, gateway),
+      ),
+    );
+    Widget title() => Semantics(
+      button: true,
+      label: '展开播放器',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: expand,
+        child: _trackInfo(track, message, wide),
+      ),
+    );
+    Widget dock([VoidCallback? float]) => Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 980),
         child: Container(
@@ -85,23 +103,13 @@ class MiniPlayer extends StatelessWidget {
             child: LayoutBuilder(
               builder: (context, box) => Row(
                 children: [
-                  Expanded(
-                    child: Semantics(
-                      button: true,
-                      label: '展开播放器',
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(16),
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            fullscreenDialog: true,
-                            builder: (_) =>
-                                _NowPlaying(player, library, gateway),
-                          ),
-                        ),
-                        child: _trackInfo(track, message, wide),
-                      ),
+                  Expanded(child: title()),
+                  if (float != null)
+                    IconButton(
+                      tooltip: '悬浮迷你播放器',
+                      icon: const Icon(Icons.picture_in_picture_alt_rounded),
+                      onPressed: float,
                     ),
-                  ),
                   _ModeButton(player),
                   if (box.maxWidth >= 480) _Skip(player, forward: false),
                   _PlayButton(player),
@@ -114,6 +122,14 @@ class MiniPlayer extends StatelessWidget {
         ),
       ),
     );
+    final desktop = switch (Theme.of(context).platform) {
+      TargetPlatform.macOS ||
+      TargetPlatform.windows ||
+      TargetPlatform.linux => true,
+      _ => false,
+    };
+    if (!desktop || !wide) return dock();
+    return _DockableMini(player: player, dock: dock, title: title());
   }
 
   Widget _trackInfo(Track track, String message, bool wide) => LayoutBuilder(
@@ -131,6 +147,7 @@ class MiniPlayer extends StatelessWidget {
           ],
           Expanded(
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
@@ -158,136 +175,187 @@ class MiniPlayer extends StatelessWidget {
   );
 }
 
-class _NowPlaying extends StatelessWidget {
+class _NowPlaying extends StatefulWidget {
   const _NowPlaying(this.player, this.library, this.gateway);
   final Player player;
   final Library library;
   final Gateway gateway;
 
   @override
+  State<_NowPlaying> createState() => _NowPlayingState();
+}
+
+class _NowPlayingState extends State<_NowPlaying> {
+  bool _immersive = false;
+  // Keep the in-flight request, parsed lines and position subscription when
+  // the same panel moves between the album layout and the lyrics stage.
+  final _lyricsKey = GlobalKey();
+
+  @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([player, library]),
+    listenable: Listenable.merge([widget.player, widget.library]),
     builder: (context, _) {
-      final player = this.player;
+      final player = widget.player;
+      final library = widget.library;
+      final gateway = widget.gateway;
       final song = player.current;
       final colors = context.colors;
       final sleep = player is QueuePlayer ? sleepStatus(player) : null;
-      return Scaffold(
-        extendBodyBehindAppBar: true,
-        appBar: AppBar(
-          backgroundColor: Colors.transparent,
-          scrolledUnderElevation: 0,
-          centerTitle: true,
-          titleSpacing: 4,
-          title: sleep != null
-              ? FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    sleep,
-                    style: context.type.titleSmall?.copyWith(
-                      color: colors.primary,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                )
-              : Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.graphic_eq_rounded,
-                      size: 20,
-                      color: colors.primary,
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        song == null
-                            ? '播放'
-                            : '${song.source.label}  ·  ${player.index + 1} / ${queueLengthLabel(player)}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.type.labelLarge?.copyWith(
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
+      return PopScope(
+        canPop: !_immersive || song == null,
+        onPopInvokedWithResult: (popped, _) {
+          if (!popped) setState(() => _immersive = false);
+        },
+        child: Scaffold(
+          extendBodyBehindAppBar: true,
+          appBar: AppBar(
+            backgroundColor: Colors.transparent,
+            scrolledUnderElevation: 0,
+            centerTitle: true,
+            titleSpacing: 4,
+            title: sleep != null
+                ? FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      sleep,
+                      style: context.type.titleSmall?.copyWith(
+                        color: colors.primary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
-                  ],
-                ),
-          leading: IconButton(
-            tooltip: '收起播放器',
-            icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 32),
-            onPressed: () => Navigator.pop(context),
-          ),
-          actions: [
-            if (song != null && player is QueuePlayer) SleepTimerButton(player),
-            if (song != null) SongMenu(song, library, player, gateway: gateway),
-          ],
-        ),
-        body: PlayerBackdrop(
-          track: song,
-          gateway: gateway,
-          child: SafeArea(
-            child: song == null
-                ? const Center(child: Text('队列已清空'))
-                : LayoutBuilder(
-                    builder: (context, box) {
-                      final wide =
-                          box.maxWidth >= 680 ||
-                          (box.maxWidth >= 520 && box.maxHeight < 400);
-                      final compact = box.maxHeight < 540;
-                      final inset = box.maxWidth < 360 || compact ? 16.0 : 28.0;
-                      final width = math.min(980.0, box.maxWidth - 2 * inset);
-                      final gap = wide && width >= 710 ? 64.0 : 24.0;
-                      // Leave enough room for five 48dp touch targets and
-                      // the larger central play button in landscape.
-                      final artWidth = wide
-                          ? math.min(
-                              math.min(width * .46, width - gap - 264),
-                              box.maxHeight - 32,
-                            )
-                          : math.min(width * .94, box.maxHeight * .46);
-                      final art = _AlbumArt(
-                        track: song,
-                        gateway: gateway,
-                        playing: player.playing,
-                        size: artWidth.clamp(96.0, 440.0),
-                      );
-                      final controls = _Controls(
-                        player,
-                        song,
-                        library,
-                        gateway,
-                      );
-                      return Center(
-                        child: SingleChildScrollView(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: inset,
-                            vertical: compact ? 10 : 24,
-                          ),
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxWidth: wide ? 980 : 440,
-                            ),
-                            child: wide
-                                ? Row(
-                                    children: [
-                                      art,
-                                      SizedBox(width: gap),
-                                      Expanded(child: controls),
-                                    ],
-                                  )
-                                : Column(
-                                    children: [
-                                      art,
-                                      SizedBox(height: compact ? 18 : 32),
-                                      controls,
-                                    ],
-                                  ),
+                  )
+                : _immersive && song != null
+                ? Text(
+                    song.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.type.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  )
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.graphic_eq_rounded,
+                        size: 20,
+                        color: colors.primary,
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          song == null
+                              ? '播放'
+                              : '${song.source.label}  ·  ${player.index + 1} / ${queueLengthLabel(player)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.type.labelLarge?.copyWith(
+                            fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
-                      );
-                    },
+                      ),
+                    ],
                   ),
+            leading: IconButton(
+              tooltip: '收起播放器',
+              icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 32),
+              onPressed: () => Navigator.pop(context),
+            ),
+            actions: [
+              if (song != null)
+                IconButton(
+                  tooltip: _immersive ? '退出沉浸歌词' : '沉浸歌词',
+                  onPressed: () => setState(() => _immersive = !_immersive),
+                  icon: Icon(
+                    _immersive ? Icons.album_outlined : Icons.lyrics_outlined,
+                  ),
+                ),
+              if (song != null && player is QueuePlayer)
+                SleepTimerButton(player),
+              if (song != null)
+                SongMenu(song, library, player, gateway: gateway),
+            ],
+          ),
+          body: PlayerBackdrop(
+            track: song,
+            gateway: gateway,
+            child: SafeArea(
+              child: song == null
+                  ? const Center(child: Text('队列已清空'))
+                  : LayoutBuilder(
+                      builder: (context, box) {
+                        final lyrics = _LyricsPanel(
+                          key: _lyricsKey,
+                          track: song,
+                          player: player,
+                          library: library,
+                          gateway: gateway,
+                          immersive: _immersive,
+                        );
+                        if (_immersive) {
+                          return _LyricsStage(player, gateway, lyrics);
+                        }
+                        final wide =
+                            box.maxWidth >= 680 ||
+                            (box.maxWidth >= 520 && box.maxHeight < 400);
+                        final compact = box.maxHeight < 540;
+                        final inset = box.maxWidth < 360 || compact
+                            ? 16.0
+                            : 28.0;
+                        final width = math.min(980.0, box.maxWidth - 2 * inset);
+                        final gap = wide && width >= 710 ? 64.0 : 24.0;
+                        // Leave enough room for five 48dp touch targets and
+                        // the larger central play button in landscape.
+                        final artWidth = wide
+                            ? math.min(
+                                math.min(width * .46, width - gap - 264),
+                                box.maxHeight - 32,
+                              )
+                            : math.min(width * .94, box.maxHeight * .46);
+                        final art = _AlbumArt(
+                          track: song,
+                          gateway: gateway,
+                          playing: player.playing,
+                          size: artWidth.clamp(96.0, 440.0),
+                        );
+                        final controls = _Controls(
+                          player,
+                          song,
+                          library,
+                          gateway,
+                          lyrics,
+                        );
+                        return Center(
+                          child: SingleChildScrollView(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: inset,
+                              vertical: compact ? 10 : 24,
+                            ),
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: wide ? 980 : 440,
+                              ),
+                              child: wide
+                                  ? Row(
+                                      children: [
+                                        art,
+                                        SizedBox(width: gap),
+                                        Expanded(child: controls),
+                                      ],
+                                    )
+                                  : Column(
+                                      children: [
+                                        art,
+                                        SizedBox(height: compact ? 18 : 32),
+                                        controls,
+                                      ],
+                                    ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
           ),
         ),
       );
@@ -345,7 +413,14 @@ class _AlbumArt extends StatelessWidget {
 }
 
 class _Controls extends StatelessWidget {
-  const _Controls(this.player, this.track, this.library, this.gateway);
+  const _Controls(
+    this.player,
+    this.track,
+    this.library,
+    this.gateway,
+    this.lyrics,
+  );
+  final Widget lyrics;
   final Player player;
   final Track track;
   final Library library;
@@ -399,7 +474,10 @@ class _Controls extends StatelessWidget {
                 ],
               ),
             ),
-            if (track.source == MusicSource.local) Favorite(library, track),
+            if (track.source == MusicSource.local)
+              Favorite(library, track)
+            else
+              ServerFavorite(track, gateway),
           ],
         ),
         if (player.error != null || player.busy)
@@ -416,37 +494,45 @@ class _Controls extends StatelessWidget {
           ),
         _Progress(player, key: ValueKey(track.key)),
         const SizedBox(height: 10),
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            _ModeButton(player),
-            _Skip(player, forward: false),
-            _PlayButton(player, large: true),
-            _Skip(player, forward: true),
-            QueueButton(player, gateway, expanded: true),
-          ],
-        ),
+        _Transport(player, gateway),
         const SizedBox(height: 20),
-        _LyricsPanel(
-          track: track,
-          player: player,
-          library: library,
-          gateway: gateway,
-        ),
+        lyrics,
       ],
     );
   }
 }
 
+class _Transport extends StatelessWidget {
+  const _Transport(this.player, this.gateway, {this.compact = false});
+  final Player player;
+  final Gateway gateway;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+    alignment: WrapAlignment.spaceBetween,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      _ModeButton(player),
+      _Skip(player, forward: false),
+      _PlayButton(player, large: !compact),
+      _Skip(player, forward: true),
+      QueueButton(player, gateway, expanded: true),
+    ],
+  );
+}
+
 class _LyricsPanel extends StatefulWidget {
   const _LyricsPanel({
+    super.key,
+    required this.immersive,
     required this.track,
     required this.player,
     required this.library,
     required this.gateway,
   });
 
+  final bool immersive;
   final Track track;
   final Player player;
   final Library library;
@@ -484,7 +570,9 @@ class _LyricsPanelState extends State<_LyricsPanel>
 
   void _follow() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scroll.hasClients || _active < 0) return;
+      if (!mounted || widget.immersive || !_scroll.hasClients || _active < 0) {
+        return;
+      }
       final position = _scroll.position;
       final offset =
           (_active * _lineHeight -
@@ -536,6 +624,8 @@ class _LyricsPanelState extends State<_LyricsPanel>
     if (oldWidget.track.key != widget.track.key ||
         oldWidget.gateway != widget.gateway) {
       _load();
+    } else if (oldWidget.immersive && !widget.immersive) {
+      _follow();
     }
   }
 
@@ -622,7 +712,7 @@ class _LyricsPanelState extends State<_LyricsPanel>
   Widget build(BuildContext context) {
     final lyrics = _lyrics;
     if (lyrics == null || lyrics.lines.isEmpty) {
-      return Container(
+      final feedback = Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
         constraints: const BoxConstraints(minHeight: 52),
         decoration: BoxDecoration(
@@ -651,6 +741,17 @@ class _LyricsPanelState extends State<_LyricsPanel>
               TextButton(onPressed: _load, child: const Text('重试歌词')),
           ],
         ),
+      );
+      return widget.immersive
+          ? Center(child: SingleChildScrollView(child: feedback))
+          : feedback;
+    }
+    if (widget.immersive) {
+      return _ImmersiveLines(
+        key: ValueKey(widget.track.key),
+        lyrics: lyrics,
+        active: _active,
+        seek: widget.player.seek,
       );
     }
     _lineHeight = MediaQuery.textScalerOf(context).scale(16) * 4;

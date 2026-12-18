@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 import '../core/gateway.dart';
 import '../core/library.dart';
 import '../core/track.dart';
+import '../core/subsonic.dart';
 import '../playback/player.dart';
 import 'playlist_sort.dart';
 import 'style.dart';
+
+part 'server_actions.dart';
 
 void notice(BuildContext context, String message) {
   ScaffoldMessenger.of(context)
@@ -12,13 +15,18 @@ void notice(BuildContext context, String message) {
     ..showSnackBar(SnackBar(content: Text(message)));
 }
 
-Future<String?> playlistName(BuildContext context, {String? initial}) {
+Future<String?> playlistName(
+  BuildContext context, {
+  String? initial,
+  bool remote = false,
+}) {
   var name = initial ?? '';
+  final target = remote ? '服务器歌单' : '歌单';
   final form = GlobalKey<FormState>();
   return showDialog<String>(
     context: context,
     builder: (context) => AlertDialog(
-      title: Text(initial == null ? '新建歌单' : '重命名歌单'),
+      title: Text(initial == null ? '新建$target' : '重命名$target'),
       scrollable: true,
       content: Form(
         key: form,
@@ -107,6 +115,7 @@ class Songs extends StatelessWidget {
     this.gateway,
     this.playlistId,
     this.onPlay,
+    this.onRemoveFromServer,
   });
   final List<Track> songs;
   final Player player;
@@ -114,6 +123,7 @@ class Songs extends StatelessWidget {
   final Gateway? gateway;
   final int? playlistId;
   final ValueChanged<int>? onPlay;
+  final ValueChanged<int>? onRemoveFromServer;
 
   int _playingOccurrence() {
     final current = player.current;
@@ -195,12 +205,18 @@ class Songs extends StatelessWidget {
                         color: context.colors.onSurfaceVariant,
                       ),
                     if (song.source == MusicSource.local) Favorite(db, song),
+                    if (gateway != null &&
+                        MediaQuery.sizeOf(context).width >= 600)
+                      ServerFavorite(song, gateway!),
                     SongMenu(
                       song,
                       db,
                       player,
                       gateway: gateway,
                       playlistId: playlistId,
+                      onRemoveFromServer: onRemoveFromServer == null
+                          ? null
+                          : () => onRemoveFromServer!(i),
                     ),
                   ],
                 ),
@@ -218,12 +234,20 @@ class SongMenu extends StatelessWidget {
     super.key,
     this.gateway,
     this.playlistId,
+    this.onRemoveFromServer,
   });
   final Track song;
   final Library library;
   final Player player;
   final Gateway? gateway;
   final int? playlistId;
+  final VoidCallback? onRemoveFromServer;
+
+  SubsonicClient? get _server {
+    final server = gateway?.server;
+    return server is SubsonicClient && server.owns(song) ? server : null;
+  }
+
   String get _addLabel =>
       gateway?.server != null && song.source != MusicSource.local
       ? '加入本机歌单'
@@ -292,6 +316,16 @@ class SongMenu extends StatelessWidget {
           if (context.mounted && !wasEmpty) {
             notice(context, next ? '已设为下一首' : '已添加到队列');
           }
+        case 'server-star':
+          final server = _server;
+          if (server != null) await _toggleStar(context, server, song);
+        case 'server-add':
+          final server = _server;
+          if (server != null) {
+            await _chooseServerPlaylist(context, server, song);
+          }
+        case 'server-remove':
+          onRemoveFromServer?.call();
         case 'add':
           await _add(context);
         case 'download':
@@ -328,6 +362,18 @@ class SongMenu extends StatelessWidget {
           const PopupMenuItem(value: 'next', child: Text('下一首播放')),
           const PopupMenuItem(value: 'enqueue', child: Text('添加到队列')),
           const PopupMenuDivider(),
+        ],
+        if (_server case final server?) ...[
+          PopupMenuItem(
+            value: 'server-star',
+            child: Text(server.isStarred(song) ? '取消服务器收藏' : '收藏到服务器'),
+          ),
+          const PopupMenuItem(value: 'server-add', child: Text('加入服务器歌单')),
+          if (onRemoveFromServer != null)
+            const PopupMenuItem(
+              value: 'server-remove',
+              child: Text('从服务器歌单移除'),
+            ),
         ],
         PopupMenuItem(value: 'add', child: Text(_addLabel)),
         if (song.source != MusicSource.local &&

@@ -843,6 +843,205 @@ void main() {
       )
       .first;
 
+  testWidgets('Navidrome 收藏会刷新列表；取消收藏不改变本机和当前队列', (tester) async {
+    var starred = false;
+    const song = {'id': 'a', 'title': '潮汐'};
+    await connectNavidrome(tester, (uri) {
+      switch (uri.pathSegments.last) {
+        case 'search3.view':
+          return {
+            'searchResult3': {
+              'song': [song],
+            },
+          };
+        case 'getStarred2.view':
+          return {
+            'starred2': {
+              'song': [if (starred) song],
+            },
+          };
+        case 'star.view':
+        case 'unstar.view':
+          expect(uri.queryParameters['id'], 'a');
+          starred = uri.pathSegments.last == 'star.view';
+          return {};
+        default:
+          fail('意外请求');
+      }
+    }, size: const Size(1024, 760));
+    await tap(tester, find.text('全部音乐'));
+    await tap(tester, find.byTooltip('收藏到服务器'));
+    expect(starred, isTrue);
+    await tap(tester, find.text('我的收藏'));
+    expect(find.text('潮汐'), findsOneWidget);
+    await tap(tester, find.byType(SongRow));
+    await tap(tester, find.byTooltip('取消服务器收藏').first);
+    expect(starred, isFalse);
+    expect(find.textContaining('还没有收藏歌曲'), findsOneWidget);
+    expect(player.tracks.single.title, '潮汐');
+    expect(library.tracks, isEmpty);
+  });
+
+  testWidgets('Navidrome 排序后只移除所选重复项，确认前不提交，播放队列不变', (tester) async {
+    final tracks = ['Beach', 'Air', 'Beach'];
+    int? removed;
+    await connectNavidrome(tester, (uri) {
+      final playlist = {
+        'name': '通勤',
+        'id': 'p',
+        'owner': 'guest',
+        'songCount': tracks.length,
+      };
+      switch (uri.pathSegments.last) {
+        case 'getPlaylists.view':
+          return {
+            'playlists': {
+              'playlist': [playlist],
+            },
+          };
+        case 'getPlaylist.view':
+          return {
+            'playlist': {
+              ...playlist,
+              'entry': [
+                for (final title in tracks) {'id': title, 'title': title},
+              ],
+            },
+          };
+        case 'updatePlaylist.view':
+          removed = int.parse(uri.queryParameters['songIndexToRemove']!);
+          tracks.removeAt(removed!);
+          return {};
+        default:
+          fail('意外请求');
+      }
+    }, size: const Size(1100, 780));
+    await tap(tester, find.text('播放列表'));
+    await tap(tester, find.text('通勤'));
+    await tap(tester, find.text('播放全部'));
+    await tap(tester, find.byTooltip('歌单排序'));
+    await tap(tester, find.text('按歌曲名排序'));
+    await tap(tester, find.byTooltip('歌曲选项').at(1));
+    await tap(tester, find.text('从服务器歌单移除'));
+    expect(removed, isNull);
+    await tap(tester, find.text('移除'));
+    expect(removed, 0);
+    expect(tracks, ['Air', 'Beach']);
+    expect(find.byType(SongRow), findsNWidgets(2));
+    expect(player.tracks.map((t) => t.title), ['Beach', 'Air', 'Beach']);
+    await tap(tester, find.byTooltip('返回播放列表'));
+    expect(find.textContaining('2 首'), findsOneWidget);
+  });
+
+  testWidgets('Navidrome 歌单增改删明确区分本机和当前账号，取消删除不写入', (tester) async {
+    String? name;
+    var count = 0;
+    final writes = <String>[];
+    await connectNavidrome(tester, (uri) {
+      final args = uri.queryParameters;
+      switch (uri.pathSegments.last) {
+        case 'getPlaylists.view':
+          return {
+            'playlists': {
+              'playlist': [
+                if (name != null)
+                  {
+                    'name': name,
+                    'owner': 'guest',
+                    'id': 'p',
+                    'songCount': count,
+                  },
+                {'name': '只读歌单', 'owner': 'other', 'id': 'q'},
+              ],
+            },
+          };
+        case 'createPlaylist.view':
+          name = args['name'];
+        case 'updatePlaylist.view':
+          if (args.containsKey('name')) name = args['name'];
+          if (args['songIdToAdd'] == 's0') count++;
+        case 'deletePlaylist.view':
+          name = null;
+        case 'search3.view':
+          return songsPage(0, 1);
+        default:
+          fail('意外请求');
+      }
+      writes.add(uri.pathSegments.last);
+      return {};
+    }, size: const Size(1024, 720));
+    await tap(tester, find.text('播放列表'));
+    expect(find.byTooltip('管理服务器歌单'), findsNothing);
+    await tap(tester, find.byTooltip('新建服务器歌单'));
+    await tester.enterText(find.byType(TextField), '午间');
+    await tap(tester, find.text('创建'));
+    await tap(tester, find.byTooltip('管理服务器歌单'));
+    await tap(tester, find.text('重命名服务器歌单'));
+    await tester.enterText(find.byType(TextField), '轻音乐');
+    await tap(tester, find.text('保存'));
+    expect(find.text('轻音乐'), findsOneWidget);
+    await tap(tester, find.text('全部音乐'));
+    await tap(tester, find.byTooltip('歌曲选项'));
+    await tap(tester, find.text('加入服务器歌单'));
+    expect(find.text('只读歌单'), findsNothing);
+    await tap(tester, find.text('轻音乐'));
+    expect(count, 1);
+    await tap(tester, find.text('播放列表'));
+    for (final label in ['取消', '删除']) {
+      await tap(tester, find.byTooltip('管理服务器歌单'));
+      await tap(tester, find.text('删除服务器歌单'));
+      expect(name, '轻音乐');
+      await tap(tester, find.text(label));
+    }
+    expect(writes, [
+      'createPlaylist.view',
+      'updatePlaylist.view',
+      'updatePlaylist.view',
+      'deletePlaylist.view',
+    ]);
+    expect(name, isNull);
+    expect(library.playlists, isEmpty);
+    expect(find.text('只读歌单'), findsOneWidget);
+  });
+
+  testWidgets('Navidrome 索引手动同步后本地筛选，清除不动在线列表', (tester) async {
+    var calls = 0;
+    await connectNavidrome(tester, (uri) {
+      calls++;
+      return songsPage(0, 3);
+    }, size: const Size(320, 568));
+    await tap(tester, find.text('全部音乐'));
+    await tap(tester, find.byTooltip('同步曲库'));
+    expect(calls, 1);
+    await tap(tester, find.text('开始同步'));
+    expect(calls, 2);
+    await tester.enterText(find.byType(TextField), '歌曲 1');
+    await tester.pumpAndSettle();
+    expect(find.text('共 1 首'), findsOneWidget);
+    // At 320px the result sits below the index status and search controls.
+    await tester.drag(
+      find.byType(CustomScrollView).first,
+      const Offset(0, -240),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('歌曲 2'), findsNothing);
+    expect(find.byType(SongRow), findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(SongRow), matching: find.text('歌曲 1')),
+      findsOneWidget,
+    );
+    await tester.drag(
+      find.byType(CustomScrollView).first,
+      const Offset(0, 320),
+    );
+    await tester.pumpAndSettle();
+    await tap(tester, find.byTooltip('清除本机索引'));
+    await tap(tester, find.text('清除'));
+    await tap(tester, find.byTooltip('返回在线曲库'));
+    expect(find.text('歌曲 2'), findsOneWidget);
+    expect(calls, 2);
+  });
+
   testWidgets('Navidrome 全部音乐按需分页，播放全部自动补齐后续页并去重', (tester) async {
     final offsets = <int>[];
     final services = await connectNavidrome(tester, (uri) {

@@ -4,8 +4,16 @@ import 'track.dart';
 /// One query in one connection. The library can keep its pages across tab
 /// changes; an edited search uses a new instance, never the previous results.
 class SongPages {
-  SongPages(this._client, {this.query = ''});
-  final LibraryServer _client;
+  SongPages(LibraryServer client, {String query = ''})
+    : this.fromReader(
+        (offset) => client.songPage(query: query, offset: offset),
+        query: query,
+      );
+  SongPages.fromReader(this._reader, {this.query = ''});
+  final Future<({List<Track> songs, int nextOffset, bool hasMore})> Function(
+    int offset,
+  )
+  _reader;
   final String query;
   final songs = <Track>[];
   final _ids = <String>{};
@@ -18,7 +26,7 @@ class SongPages {
 
   /// Playback may outlive this page or the current search. Give it an
   /// independent cursor without fetching the entire library before play.
-  SongPages continuation() => SongPages(_client, query: query)
+  SongPages continuation() => SongPages.fromReader(_reader, query: query)
     .._ids.addAll(_ids)
     .._offset = _offset
     ..hasMore = hasMore;
@@ -44,7 +52,7 @@ class SongPages {
     refreshFailed = false;
     final offset = refresh ? 0 : _offset;
     try {
-      final page = await _client.songPage(query: query, offset: offset);
+      final page = await _reader(offset);
       // Some older servers ignore songOffset. Never keep requesting an
       // identical page or pass a partial queue off as a complete library.
       if (page.hasMore &&
