@@ -1,0 +1,51 @@
+{
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+(openm_disabled) {
+	header Cache-Control "no-store, private"
+	header Content-Type application/json
+	respond `{"error":503}` 503
+}
+
+# Requires a trusted device/session verifier. See docs/gateway.md.
+(openm_authenticated) {
+	route {
+		request_header -X-OpenM-Key
+		request_header -X-OpenM-Account
+		request_header -X-OpenMusic-Assertion
+		request_header -X-OpenMusic-Signature
+		request_header -Authorization
+		request_header -Proxy-Authorization
+		request_header -Cookie
+		request_header X-OpenM-Device-IP {remote_host}
+
+		forward_auth 127.0.0.1:8790 {
+			uri /verify-openm
+			copy_headers X-OpenM-Account
+		}
+
+		request_header -X-OpenM-Device-IP
+		header Cache-Control "no-store, private"
+		reverse_proxy 127.0.0.1:8787 {
+			header_up X-OpenM-Key {env.OPENM_FRONT_KEY}
+		}
+	}
+}
+
+https://{$OPENM_PRIVATE_HOST:music.internal} {
+	bind {$OPENM_PRIVATE_BIND:127.0.0.1}
+	tls internal
+
+	# Access logging is deliberately not enabled.
+	@api path /api
+	handle @api {
+		# Switch this import only after verifying the authentication service.
+		import openm_disabled
+	}
+	handle {
+		respond 404
+	}
+}

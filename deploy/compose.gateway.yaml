@@ -1,0 +1,18 @@
+name: openm-gateway
+services:
+  gateway:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.gateway
+    # Match the host's loopback-only Caddy upstream. No published ports.
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      OPENM_METING_URL: ${OPENM_METING_URL:?Set OPENM_METING_URL}
+      OPENM_METING_PROTOCOL: ${OPENM_METING_PROTOCOL:?Set OPENM_METING_PROTOCOL}
+      OPENM_METING_TOKEN: ${OPENM_METING_TOKEN:?Set OPENM_METING_TOKEN}
+      OPENM_FRONT_KEY: ${OPENM_FRONT_KEY:?Set OPENM_FRONT_KEY}

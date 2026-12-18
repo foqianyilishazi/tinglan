@@ -1,0 +1,119 @@
+import 'package:http/http.dart' as http;
+
+import 'audio_station.dart';
+import 'gateway.dart';
+import 'library.dart';
+import 'media_browser.dart';
+import 'meting.dart';
+import 'music_server.dart';
+import 'plex.dart';
+import 'service.dart';
+import 'subsonic.dart';
+import 'track.dart';
+import 'webdav.dart';
+
+typedef MusicConnection = ({ServiceProfile profile, Gateway gateway});
+
+/// Playback is process-wide. Only the explicitly selected session can resolve
+/// a queue item; probing another address never changes the active resolver.
+class ClientConnections {
+  ClientConnections(this.library, {http.Client Function()? client})
+    : _client = client;
+
+  final Library library;
+  final http.Client Function()? _client;
+  MusicConnection? _current;
+  MusicConnection? get current => _current;
+
+  Future<Playable> resolve(Track track) async {
+    final active = _current;
+    if (active == null) throw const MusicError('请先选择音乐服务');
+    return active.gateway.resolve(track);
+  }
+
+  Map<String, String> streamHeaders(Track track, Uri uri) {
+    final active = _current;
+    if (active == null) throw const MusicError('当前服务已断开');
+    return active.gateway.streamHeaders(track, uri);
+  }
+
+  Future<MusicConnection> probe(
+    ServiceProfile profile, {
+    String username = '',
+    String secret = '',
+    String otp = '',
+    void Function(void Function() cancel)? onStart,
+  }) async {
+    final address = profile.address;
+    final base = Uri.parse(address);
+    final MusicServer? server = switch (profile.kind) {
+      ServiceKind.subsonic || ServiceKind.navidrome => SubsonicClient(
+        base: base,
+        username: username,
+        password: secret,
+        client: _client,
+      ),
+      ServiceKind.jellyfin || ServiceKind.emby => MediaBrowserClient(
+        kind: profile.kind,
+        base: base,
+        username: username,
+        password: secret,
+        client: _client,
+      ),
+      ServiceKind.audioStation => AudioStationClient(
+        base: base,
+        username: username,
+        password: secret,
+        otp: otp.trim(),
+        client: _client,
+      ),
+      ServiceKind.plex => PlexClient(
+        base: base,
+        token: secret,
+        client: _client,
+      ),
+      ServiceKind.webdav => WebDavClient(
+        base: base,
+        username: username,
+        password: secret,
+        client: _client,
+      ),
+      ServiceKind.local || ServiceKind.meting => null,
+    };
+    final meting = profile.kind == ServiceKind.meting && !profile.compatible
+        ? MetingClient(endpoint: base, token: secret, client: _client)
+        : null;
+    final gateway = Gateway(
+      () => address,
+      client: _client,
+      cachedPath: library.cachedPath,
+      server: server,
+      serverSource: profile.kind.serverSource ?? MusicSource.subsonic,
+      meting: meting,
+    );
+    onStart?.call(gateway.close);
+    try {
+      if (server != null) {
+        await server.ping();
+      } else if (profile.kind == ServiceKind.meting) {
+        // A health page can answer 200 even if music requests are denied.
+        await gateway.search(profile.source, '音乐');
+      }
+      return (profile: profile, gateway: gateway);
+    } catch (_) {
+      gateway.close();
+      rethrow;
+    }
+  }
+
+  void enter(MusicConnection connection) {
+    library.rememberService(connection.profile);
+    if (!identical(_current?.gateway, connection.gateway)) leave();
+    _current = connection;
+  }
+
+  void leave() {
+    _current?.gateway.close();
+    _current = null;
+  }
+}

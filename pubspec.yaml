@@ -1,0 +1,42 @@
+name: openm
+description: 听澜 (OpenM) 个人音乐播放器
+publish_to: none
+version: 0.1.1+2
+
+environment:
+  sdk: ^3.10.4
+  flutter: '>=3.38.5'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  audio_service: ^0.18.18
+  audio_session: ^0.2.2
+  code_assets: 1.0.0
+  collection: ^1.19.1
+  crypto: ^3.0.6
+  ffi: ^2.1.4
+  file_picker: ^10.3.10
+  hooks: ^1.0.2
+  http: ^1.5.0
+  just_audio: ^0.10.5
+  just_audio_media_kit: ^2.1.0
+  media_kit_libs_linux: ^1.2.1
+  media_kit_libs_windows_audio: ^1.0.9
+  path: ^1.9.1
+  path_provider: ^2.1.5
+  sqlite3: ^2.9.4
+  sqlite3_flutter_libs: ^0.5.40
+  xml: ^6.6.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/brand/

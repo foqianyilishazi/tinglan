@@ -1,0 +1,177 @@
+# 听澜 · OpenM
+
+<img src="assets/brand/tinglan.png" width="88" alt="听澜的浪花音符图标">
+
+Flutter + Rust 个人音乐播放器。**每次启动先选音乐服务**，不会自动连接或播放。可以连接已有的音乐服务，也能完全离线使用本地曲库，无需注册听澜账号。应用显示名改为「听澜」，包名、原有曲库路径和 OpenM JSON 接口保持不变。
+
+已有本机调试包？见[安装、校验和交付记录](docs/delivery.md)。Android ARM64 可直接安装 APK；iOS 真机包未签名，Apple Silicon 上可以使用单独的模拟器包。
+
+## 选择音乐来源
+
+[启动动效预览](docs/tinglan-drift.mp4) · [漂流开场](docs/tinglan-launch.png) · [夜间开场](docs/tinglan-launch-night.png)
+
+打开听澜时，水波托起音符标志，随后进入「选择音乐来源」。轻触开场可跳过动画；启用系统「减少动态效果」时不等待动画。若曲库或音频服务尚未就绪，会先显示准备提示。切换音乐服务、从后台返回不会重播开场。
+
+手机上轻点九宫格唱片，桌面端从海面上的「本地音乐」或下方八个在线服务中选择。右上角的视图按钮可切换为[文字列表](docs/tinglan-list.png)，窄屏大字下自动改为单列。上次使用只做标记，不会自动连接。
+
+[桌面版布局预览](docs/openm-services-desktop.png) · [iPhone SE 浅色](docs/openm-services-iphone.png) · [iPhone SE 深色](docs/openm-iphone-se-dark.png)
+
+| 选择 | 如何连接 | 进入后 |
+| --- | --- | --- |
+| Meting | 填可信的 HTTPS 域名或 `/api` 地址，选音源；按需填写客户端访问 Token。连接时用所选音源试搜「音乐」。 | 在搜索页切换酷狗音乐、网易云、QQ 音乐和汽水音乐。 |
+| Subsonic / Navidrome | 填 HTTPS 服务地址（可含子路径）、用户名和密码。客户端通过 Subsonic `ping` 验证。 | 首页可打开「全部音乐」「播放列表」，也可听随机推荐或搜索曲库。 |
+| Jellyfin / Emby | 填 HTTPS 根地址或反向代理子路径，不加 `/web`。输入用户名和密码，无密码账号可留空密码。 | 全部音乐、账号可见的播放列表、随机推荐和搜索。 |
+| Audio Station | 填群晖 DSM 的 HTTPS 地址及有 Audio Station 权限的账号和密码。启用两步验证时再填动态验证码（OTP）。 | 全部音乐、随机推荐、搜索；DSM 提供 Playlist 接口时可打开已有歌单。 |
+| Plex | 填 Plex Media Server 的 HTTPS 地址和 `X-Plex-Token`，不是 plex.tv 网页地址和账号密码。 | 跨音乐分区浏览全部歌曲，查看音频播放列表、随机推荐、按歌曲标题搜索。更换 Token 后需重新搜索在线歌曲。 |
+| WebDAV | 填 HTTPS 音乐目录地址（如 `https://nas.example.com/dav/Music/`）。Basic 认证填用户名和密码，匿名访问则两项都留空。 | 逐层浏览音乐和 M3U/M3U8 歌单。搜索从所填目录开始，最多扫描 24 个目录、返回 100 首；未搜到时可手动浏览。 |
+| 本地音乐 | 直接进入，无需账号或网络。 | 导入音频、搜索本地曲库、播放已下载的歌曲。 |
+
+在线服务可直接点「连接」，也可先「测试连接」，成功后点「进入」。客户端记住上次使用的服务、地址、音源和接口模式；**用户名、密码、OTP 和 Token 只用于当前连接，不写入曲库**。用顶部按钮或「我的 → 切换音乐服务」停止播放、取消尚在进行的下载并返回服务列表。可在连接页点「忘记地址」清除已保存的配置。
+
+**五种服务的播放与缓存**：Jellyfin、Emby、Audio Station、Plex 和 WebDAV 均由客户端直连，无需另部署 OpenM 服务。播放原始音频，不请求转码；格式须能在本机解码，拖动进度还取决于服务器是否支持分段读取。切换账号或「忘记地址」不会删除本机歌单、歌词和已下载的音乐；未缓存的歌曲需要连接原服务和对应账号。协议测试使用模拟响应，尚未用真实服务器和设备完成播放验收。
+
+**WebDAV 选歌**：点「播放本目录」只播放当前层的歌曲，不包含子目录。按 `歌手 - 歌名.flac` 命名便于搜索；同目录可放 `歌手 - 歌名.lrc` 和同名封面，也可用 `cover.jpg` 或 `folder.jpg` 作为整张专辑的封面。客户端只读取目录和文件，不改动服务器上的内容。
+
+**WebDAV 播放列表**：把 UTF-8 的 `.m3u` 或 `.m3u8` 文件放在音乐目录中，打开时才会读取。每行一条相对路径，如 `Pop/雨声.flac`。支持目录内的相对引用、重复曲目与原顺序；跳过外部链接、越过所选根目录的路径和不支持的格式，不当作 HLS 播放器。单个列表最多 1 MiB、20,000 首。
+
+**Meting 直连**：在「API Token」栏粘贴访问令牌即可，带或不带 `Bearer ` 前缀都可以。客户端只发送 Bearer 令牌，不生成 OpenMusic 签名。酷狗扫码登录不能替代接口授权，请勿输入后台管理凭据。
+
+若返回 `OPENMUSIC_AUTH_REQUIRED`，先核对地址和 Token 是否匹配、令牌是否有效，再确认服务是否启用了额外校验。**仅凭这个错误码不能判定需要签名。** 连接成功也不代表每首歌都能播放，播放和下载仍需可直接读取的 HTTPS 音频。
+
+已有旧版 OpenM JSON 地址时，在 Meting 中勾选「使用 OpenM JSON 接口」；旧设置会自动带入，格式见下文。所有地址请直接填最终 HTTPS 入口，不附加账号、密钥、查询参数或片段。
+
+## 服务器音乐库
+
+界面预览（示例数据）：[首页](docs/navidrome-home.png) · [全部音乐](docs/navidrome-songs.png) · [播放列表](docs/navidrome-lists.png) · [手机歌单详情](docs/navidrome-detail.png) · [迷你播放器](docs/navidrome-mini.png) · [浅色播放页](docs/navidrome-playing.png) · [深色播放页](docs/navidrome-night.png)
+
+Navidrome、Subsonic、Jellyfin、Emby、Audio Station 和 Plex 使用同一套曲库界面。首页的随机推荐不是全部曲库。连接后从首页点「全部音乐」或「播放列表」，也可以在「音乐库」切换以下三个分区。WebDAV 在首页按目录浏览；Meting 从搜索开始。
+
+- **全部音乐**：按当前账号的权限读取服务器歌曲。「全部音乐」和关键词搜索每页请求 100 首，在列表底部点「加载更多」继续。点单曲从已加载的列表开始播放；点「播放全部」会先取完剩余页，再播放整个曲库或本次搜索结果。准备期间点「取消」可停止继续翻页，不会替换当前播放队列。
+- **播放列表**：显示当前账号可见的服务器歌单。点歌单查看曲目，可逐首播放或「播放全部」，默认按原顺序显示，保留重复曲目。在服务器上改过歌单后，点右上角刷新。这里是只读视图，不会修改服务器歌单，也不会把它们自动复制成本地歌单。
+- **本机**：在「音乐库 → 本机 → 歌单」新建或编辑听澜本地歌单，也可以查看本地音乐、收藏和下载缓存。把在线歌曲加入本地歌单不会改动服务器上的列表。
+
+若推荐正常但「全部音乐」为空，请核对账号的曲库权限，使用 Navidrome / Subsonic 时还要核对服务器是否支持 `search3` 空查询分页。若只有某张歌单缺失，请用同一账号在服务器端确认它是否可见，再刷新「播放列表」。
+
+## 歌单内排序
+
+打开[歌单详情](docs/navidrome-detail.png)，点「播放全部」旁的排序图标。电脑显示[右侧面板](docs/playlist-sort-desktop.png)，手机显示[底部菜单](docs/playlist-sort-phone.png)。可按**添加时间、歌曲名、专辑名、艺术家**正序或倒序排列，也可按**音轨号**排列。选「原始顺序」即可还原。
+
+- 本机歌单按加入先后记录顺序，分别记住各歌单的选择。服务器播放列表和 WebDAV 的 M3U/M3U8 歌单只在当前连接内记住选择，不写回服务器。
+- 如果服务器没有提供每首歌曲**加入这个歌单**的时间，菜单会提示：时间正序沿用歌单原序，倒序则反转原序，不以歌曲入库时间代替。
+- 音轨号按碟号、曲号依次排列。缺少曲号的歌曲排在最后，整张歌单都没有曲号时该选项不可用。早先导入的本机歌曲可重新导入原文件，补读已有的音轨标签。
+- 切换排序不会打断播放或重排当前队列。重新点歌或点「播放全部」时，按屏幕上的顺序生成队列，重复曲目会保留。
+
+## 从源码运行
+
+在项目根目录执行以下命令。当前工程使用 Flutter 3.38.5 / Dart 3.10.4、Rust stable 和 Cargo；`flutter`、`dart`、`cargo` 应在构建进程的 `PATH` 中。
+
+```sh
+flutter doctor -v
+rustup target list --installed
+flutter pub get
+flutter devices
+flutter run -d macos  # 或把 macos 换成 flutter devices 列出的设备 ID
+```
+
+首次编译需要下载依赖。请先确认已安装**开发机和目标设备**的 Rust 标准库及平台构建工具。缺少目标时，可自行执行 `rustup target add <目标三元组>`。Flutter 会通过 `hook/build.dart` 调用 `cargo build --locked --lib --release` 并打包动态库，调试构建也一样，无需手动复制库或生成桥接代码。
+
+个人构建可给 `flutter run` 或 `flutter build` 追加 `--dart-define=OPENM_DEFAULT_METING_URL=https://music.example.org/api` 预填 Meting 地址。请替换示例域名；该值包含在应用包中，不要写入 Token 或其他凭据。
+
+## 本地曲库与播放
+
+1. 启动后选「本地音乐」，在首页点「导入本地音乐」，选择音频文件。可多选，重复导入会提示跳过的数量。
+2. 从「音乐库」选歌或播放全部。点底栏歌曲信息展开播放器，拖动进度、切歌或打开队列。切换播放模式无需展开。
+3. 本地搜索随输入筛选。重启后选「本地音乐」，在首页点「继续播放」恢复上次离线曲目、进度、队列顺序和播放模式。从歌曲列表点歌仍从头开始。
+4. 在「音乐库 → 歌单」（连接服务器曲库时先选「本机」）创建歌单，通过歌曲的「更多」菜单加入、下载或移除。在线歌曲无需先下载即可加入歌单；重启后仍保留标题与歌手。
+5. 在本机曲库的「已缓存」管理下载，在「我的」查看缓存大小。删除音频缓存保留歌单和已保存歌词；未缓存的在线曲目仍需连接对应服务。
+6. 播放页显示逐行歌词，可点击时间歌词定位。本地歌曲通过「导入歌词」选择 UTF-8 的 LRC/TXT 文件；在线歌词自动保存。在线封面加载失败时显示唱片占位图。
+
+导入会占用一份应用内存储空间，从曲库移除只删除副本。选择器接受 MP3、M4A、FLAC、WAV、AAC、OGG、Opus、AIFF；实际导入取决于文件格式和标签解析，解码、拖动能力取决于系统及音频后端。损坏或不受支持的文件会计入失败数。
+
+续播只记录本地和已缓存的歌曲。混合队列会跳过未缓存的在线歌曲，歌单本身不变。暂停、拖动、退到后台时保存进度，正常播放时每 15 秒记录一次；进程被强制结束时，可能从稍早的位置继续。「停止并清空」会清除续播记录，但不删除收藏、歌曲或歌单。
+
+## 切换播放模式
+
+在[手机底栏](docs/navidrome-mini.png)或[桌面底栏](docs/mode-desktop.png)点歌名右边的模式图标，每点一次切换一种模式。它和完整播放页的按钮同步，不会重播当前歌曲。
+
+**顺序播放 → 列表循环 → 单曲循环 → 随机播放 → 顺序播放**
+
+- 顺序播放到最后一首停下，列表循环则回到第一首。单曲循环只影响自然播完，仍可手动切歌。
+- 随机播放不会打乱歌单或队列的显示顺序。多首曲目时，每轮走遍每个位置一次，换轮不连续播放同一位置；按「上一首」可回听刚才的曲目。歌单里重复添加的歌曲各占一个位置。
+
+## 平台构建
+
+| 目标 | Rust 目标示例 | 环境和命令 |
+| --- | --- | --- |
+| Android ARM64 | `aarch64-linux-android` | Android SDK 36、NDK 28.2.13676358、JDK 17 或 21，最低 Android API 24。`flutter build apk --debug --target-platform android-arm64` |
+| iOS 15+ | `aarch64-apple-ios` | macOS、Xcode、CocoaPods。`flutter build ios --debug --no-codesign` 只验证编译；真机需在 `ios/Runner.xcworkspace` 配置自己的签名。 |
+| macOS 12+ | `aarch64-apple-darwin` | Xcode、CocoaPods。`flutter build macos --debug` |
+| Windows x64 | `x86_64-pc-windows-msvc` | 在 Windows 安装 Visual Studio 的「使用 C++ 的桌面开发」组件，执行 `flutter build windows --debug`。 |
+| Linux x64 | `x86_64-unknown-linux-gnu` | 在 Linux 准备 Flutter 桌面依赖（GTK 3、Clang、CMake、Ninja、pkg-config）及 libmpv，执行 `flutter build linux --debug`。 |
+
+Apple Silicon 的 iOS 模拟器使用 `aarch64-apple-ios-sim`；macOS Intel 或通用构建还需 `x86_64-apple-darwin`。Android 若另外打包 ARMv7 或 x64，需分别准备 `armv7-linux-androideabi`、`x86_64-linux-android`。以上是开发构建，不是商店发布包。
+
+本机 `flutter build ios --simulator --debug` 还会请求 Intel 模拟器架构（`x86_64-apple-ios`）。如果只装了 ARM64 模拟器目标，先按上表完成 iOS 依赖和工程配置，再用以下命令限制本次构建架构，无需修改全局工具链：
+
+```sh
+xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug \
+  -sdk iphonesimulator -destination "generic/platform=iOS Simulator" \
+  ARCHS=arm64 ONLY_ACTIVE_ARCH=YES BUILD_DIR="$PWD/build/ios" -quiet build
+```
+
+模拟器产物是 `build/ios/Debug-iphonesimulator/Runner.app`，不要与 `build/ios/iphoneos/Runner.app` 混用。两个目标共用 Flutter 原生库暂存目录，**同一工作区请串行构建**。Xcode 在构建和嵌入阶段都会检查原生库的目标平台。
+
+上表的 Android 命令生成 `build/app/outputs/flutter-apk/app-debug.apk`。这份调试包的 Flutter 引擎和 Rust 核心仅针对 ARM64。可将 APK 复制到 Android 7.0 及以上的 ARM64 手机安装，或连接一台已授权 USB 调试的手机，在项目根目录执行：
+
+```sh
+adb install -r build/app/outputs/flutter-apk/app-debug.apk
+```
+
+## 兼容模式：旧版 OpenM JSON 接口
+
+客户端实现四种 `GET` 请求。`server` 对应网易云 `netease`、QQ 音乐 `tencent`、汽水音乐 `qishui`、酷狗音乐 `kugou`。参数自动编码，响应为 UTF-8 JSON，也可包在 `{"data": ...}` 中。
+
+**搜索**：连接测试和主动提交时请求 `?server=netease&type=search&id=关键词`，输入或切换平台不会发起请求。无结果请返回 `[]`。
+
+```json
+[{"id":"42","name":"晨光","artist":["示例歌手"],"album":"清晨","durationMs":185000}]
+```
+
+**获取播放地址**：选中歌曲后请求 `?server=netease&type=url&id=42`。返回播放器可以直接读取的 HTTPS 地址，按需重新获取，不写入曲库。
+
+```json
+{"url":"https://media.example.org/42.m4a","durationMs":185000}
+```
+
+**歌词**：`?server=netease&type=lyrics&id=42`，返回 `{"lyrics":"[00:01.20]第一句\n[00:03.00]第二句"}` 或纯文本歌词的 JSON 字符串；无歌词时返回 `{"lyrics":""}`。
+
+**封面**：`?server=netease&type=pic&id=42`，返回 `{"url":"https://media.example.org/cover.jpg"}`；无封面时返回 `{"url":""}`。搜索可提供 `artworkId`/`lyricId`（兼容 `pic_id`/`lyric_id`），客户端分别使用这些编号，缺省使用歌曲 ID。
+
+**下载**：通过 `url` 重新获取临时音频地址，流式写入应用私有临时文件；下载成功才原子替换并登记缓存。重复请求合并；失败不登记、不留下半成品。单文件上限 512 MiB，连接和流空闲超时 30 秒。音频下载与封面请求均不跟随重定向；在线播放由系统音频后端处理。封面限制 2 MiB，按显示尺寸解码，内存最多保留 12 份压缩封面。封面暂不做持久化，重启后无网络时使用占位图。
+
+- 推荐明确使用 `durationMs`。兼容 `dt`（毫秒）和 `interval`（秒）；`duration`、`time` 对汽水按毫秒、另外三家按秒处理。搜索按 ID 去重，最多保留 100 条有效记录。
+- 网关应直接返回 HTTP 200，不跟随重定向；401/403 视为未授权。单次网关请求超时 12 秒，响应上限 1 MiB，限制不用于音频流。
+- 兼容模式不附加 Meting Token。接口会收到提交的关键词、来源及曲目 ID，不接收本地曲库。本项目参考 [OpenMusic](https://github.com/qq01-hub/openmusic) 的音源划分，不捆绑上游服务或账号。
+
+## 验证
+
+```sh
+dart format --output=none --set-exit-if-changed lib hook test bin
+flutter analyze --no-pub
+flutter test --no-pub -r expanded
+(cd rust && cargo fmt --check && cargo test --locked && cargo clippy --locked --all-targets -- -D warnings)
+```
+
+完整的本机 HTTPS 回归需额外安装 Caddy。运行 `flutter test --no-pub --dart-define=OPENM_TEST_CADDY=true -r expanded` 可将四项可选测试纳入全量验证（包括 WebDAV 直连、分段读取与离线缓存），详见[部署与验收](docs/gateway.md#联调验收)。
+
+Flutter 测试实际加载 Rust 库，使用生成的 WAV 和临时 SQLite 验证导入、去重、收藏、歌单重开、缓存删除和离线解析。四源协议测试覆盖搜索、取流、独立歌词/封面编号、下载成功、重定向拒绝及中断清理；界面测试覆盖 320 像素窄屏、宽屏、歌单操作、歌词请求竞争、队列和前后台订阅。网关上游及播放设备使用模拟实现，真实音乐内容和系统音频仍须单独验收。
+
+以下为既有平台检查记录，当前客户端验收见[交付记录](docs/delivery.md)：
+
+- **Android ARM64**：调试 APK 构建及签名校验通过。包内包含 Media3、媒体播放前台服务、媒体按键接收器和 Rust 动态库。APK 的 `zipalign -c -P 16 4` 检查通过，Rust 库 4 个加载段均按 16 KB 对齐。
+- **macOS 和 iOS ARM64**：macOS 调试构建、iOS 无签名调试构建通过。两端包内均包含 Rust framework。三个平台的 Rust 库均已确认导出 `openm_call` 和 `openm_free`。
+- **Windows 和 Linux**：仅完成 x64 Rust `cargo check`，尚未验证桌面整包；当前只提供应用内播放控件。
+
+真机验收仍需检查：离线导入和解码、锁屏续播、耳机切歌、拔出耳机自动暂停、来电/其他音频焦点中断及恢复、弱网重试、真实服务连接与切换，以及长时间前后台切换的内存和耗电。测试通过不代表这些场景已在设备上实测。
+
+更多说明：[产品范围](PRODUCT.md) · [设计与实现取舍](DESIGN.md)。

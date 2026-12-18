@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Continue the blue edges behind the artwork during launcher motion. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <gradient
+        android:angle="315"
+        android:startColor="#007DFB"
+        android:centerColor="#0000E4"
+        android:endColor="#00009F" />
+</shape>

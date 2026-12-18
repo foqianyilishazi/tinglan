@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Center the mark inside Android 12's system-controlled splash icon area. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="94dp" android:height="94dp"
+        android:gravity="center" android:drawable="@drawable/launch_logo" />
+</layer-list>

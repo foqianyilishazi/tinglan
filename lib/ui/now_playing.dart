@@ -1,0 +1,979 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+
+import '../core/gateway.dart';
+import '../core/library.dart';
+import '../core/lyrics.dart';
+import '../core/track.dart';
+import '../playback/player.dart';
+import 'style.dart';
+import 'tracks.dart';
+
+// These surfaces sit on the canvas, not over a scrolling list. Tint them
+// directly rather than filtering the entire player on each position tick.
+BoxDecoration _glass(BuildContext context) {
+  final colors = context.colors;
+  final solid = MediaQuery.highContrastOf(context);
+  final dark = colors.brightness == Brightness.dark;
+  final base = dark ? colors.surfaceContainer : Colors.white;
+  return BoxDecoration(
+    color: base,
+    gradient: solid
+        ? null
+        : LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              base.withValues(alpha: .92),
+              Color.alphaBlend(
+                colors.primary.withValues(alpha: .08),
+                base,
+              ).withValues(alpha: .76),
+            ],
+          ),
+    borderRadius: BorderRadius.circular(24),
+    border: Border.all(
+      color: solid
+          ? colors.outline
+          : Colors.white.withValues(alpha: dark ? .11 : .8),
+    ),
+    boxShadow: [
+      BoxShadow(
+        color: const Color(0xff081e56).withValues(alpha: dark ? .24 : .09),
+        offset: const Offset(0, 6),
+        blurRadius: 22,
+      ),
+    ],
+  );
+}
+
+class MiniPlayer extends StatelessWidget {
+  const MiniPlayer(
+    this.player,
+    this.library, {
+    super.key,
+    required this.gateway,
+  });
+  final Player player;
+  final Library library;
+  final Gateway gateway;
+
+  @override
+  Widget build(BuildContext context) {
+    final track = player.current;
+    if (track == null) return const SizedBox.shrink();
+    final message = player.error ?? (player.busy ? '加载中…' : track.artist);
+    final wide = MediaQuery.sizeOf(context).width >= 760;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 980),
+        child: Container(
+          margin: wide
+              ? const EdgeInsets.fromLTRB(36, 8, 36, 20)
+              : const EdgeInsets.fromLTRB(12, 4, 12, 6),
+          padding: const EdgeInsets.all(8),
+          decoration: _glass(context),
+          child: Material(
+            type: MaterialType.transparency,
+            child: LayoutBuilder(
+              builder: (context, box) => Row(
+                children: [
+                  Expanded(
+                    child: Semantics(
+                      button: true,
+                      label: '展开播放器',
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(16),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            fullscreenDialog: true,
+                            builder: (_) =>
+                                _NowPlaying(player, library, gateway),
+                          ),
+                        ),
+                        child: _trackInfo(track, message, wide),
+                      ),
+                    ),
+                  ),
+                  _ModeButton(player),
+                  if (box.maxWidth >= 480) _Skip(player, forward: false),
+                  _PlayButton(player),
+                  if (box.maxWidth >= 330) _Skip(player, forward: true),
+                  _QueueButton(player, gateway),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _trackInfo(Track track, String message, bool wide) => LayoutBuilder(
+    builder: (context, box) {
+      final coverSize = wide ? 56.0 : 48.0;
+      final title = context.type.titleMedium!;
+      // Keep room for two characters and an ellipsis at large text sizes.
+      final minTitle =
+          3 * MediaQuery.textScalerOf(context).scale(title.fontSize!);
+      return Row(
+        children: [
+          if (box.maxWidth >= coverSize + 12 + minTitle) ...[
+            Cover(track, gateway: gateway, size: coverSize),
+            const SizedBox(width: 12),
+          ],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  track.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: title.copyWith(fontWeight: FontWeight.w700),
+                ),
+                Text(
+                  message,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.type.bodySmall?.copyWith(
+                    color: player.error == null
+                        ? context.colors.onSurfaceVariant
+                        : context.colors.error,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}
+
+class _NowPlaying extends StatelessWidget {
+  const _NowPlaying(this.player, this.library, this.gateway);
+  final Player player;
+  final Library library;
+  final Gateway gateway;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([player, library]),
+    builder: (context, _) {
+      final song = player.current;
+      final colors = context.colors;
+      final contrast = MediaQuery.highContrastOf(context);
+      return Scaffold(
+        extendBodyBehindAppBar: true,
+        appBar: AppBar(
+          backgroundColor: Colors.transparent,
+          scrolledUnderElevation: 0,
+          centerTitle: true,
+          titleSpacing: 4,
+          title: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.graphic_eq_rounded, size: 20, color: colors.primary),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  song == null
+                      ? '播放'
+                      : '${song.source.label}  ·  ${player.index + 1} / ${player.tracks.length}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.type.labelLarge?.copyWith(
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          leading: IconButton(
+            tooltip: '收起播放器',
+            icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 32),
+            onPressed: () => Navigator.pop(context),
+          ),
+          actions: [
+            if (song != null) SongMenu(song, library, player, gateway: gateway),
+          ],
+        ),
+        body: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: contrast
+                ? null
+                : LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      colors.primary.withValues(alpha: .19),
+                      const Color(0xff20cfcc).withValues(alpha: .11),
+                      colors.surface,
+                      colors.primary.withValues(alpha: .08),
+                    ],
+                    stops: const [0, .35, .7, 1],
+                  ),
+          ),
+          child: SafeArea(
+            child: song == null
+                ? const Center(child: Text('队列已清空'))
+                : LayoutBuilder(
+                    builder: (context, box) {
+                      final wide =
+                          box.maxWidth >= 680 ||
+                          (box.maxWidth >= 520 && box.maxHeight < 400);
+                      final compact = box.maxHeight < 540;
+                      final inset = box.maxWidth < 360 || compact ? 16.0 : 28.0;
+                      final width = math.min(980.0, box.maxWidth - 2 * inset);
+                      final gap = wide && width >= 710 ? 64.0 : 24.0;
+                      // Leave enough room for five 48dp touch targets and
+                      // the larger central play button in landscape.
+                      final artWidth = wide
+                          ? math.min(
+                              math.min(width * .46, width - gap - 264),
+                              box.maxHeight - 32,
+                            )
+                          : math.min(width * .94, box.maxHeight * .46);
+                      final art = _AlbumArt(
+                        track: song,
+                        gateway: gateway,
+                        playing: player.playing,
+                        size: artWidth.clamp(96.0, 440.0),
+                      );
+                      final controls = _Controls(
+                        player,
+                        song,
+                        library,
+                        gateway,
+                      );
+                      return Center(
+                        child: SingleChildScrollView(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: inset,
+                            vertical: compact ? 10 : 24,
+                          ),
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: wide ? 980 : 440,
+                            ),
+                            child: wide
+                                ? Row(
+                                    children: [
+                                      art,
+                                      SizedBox(width: gap),
+                                      Expanded(child: controls),
+                                    ],
+                                  )
+                                : Column(
+                                    children: [
+                                      art,
+                                      SizedBox(height: compact ? 18 : 32),
+                                      controls,
+                                    ],
+                                  ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+class _AlbumArt extends StatelessWidget {
+  const _AlbumArt({
+    required this.track,
+    required this.gateway,
+    required this.playing,
+    required this.size,
+  });
+
+  final Track track;
+  final Gateway gateway;
+  final bool playing;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(size * .075);
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    return AnimatedScale(
+      duration: reducedMotion
+          ? Duration.zero
+          : const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+      scale: playing || reducedMotion ? 1 : .93,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: radius,
+          boxShadow: [
+            BoxShadow(
+              color: context.colors.primary.withValues(alpha: .22),
+              offset: const Offset(0, 16),
+              blurRadius: 36,
+              spreadRadius: -8,
+            ),
+            const BoxShadow(
+              color: Color(0x25062049),
+              offset: Offset(0, 6),
+              blurRadius: 14,
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: radius,
+          child: Cover(track, gateway: gateway, size: size),
+        ),
+      ),
+    );
+  }
+}
+
+class _Controls extends StatelessWidget {
+  const _Controls(this.player, this.track, this.library, this.gateway);
+  final Player player;
+  final Track track;
+  final Library library;
+  final Gateway gateway;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    track.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.type.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      height: 1.2,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    [
+                      track.artist,
+                      if (track.album.isNotEmpty) track.album,
+                    ].join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.type.bodyLarge?.copyWith(
+                      color: context.colors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (track.source == MusicSource.local) Favorite(library, track),
+          ],
+        ),
+        if (player.error != null || player.busy)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              player.error ?? '加载中…',
+              style: TextStyle(
+                color: player.error == null
+                    ? context.colors.primary
+                    : context.colors.error,
+              ),
+            ),
+          ),
+        _Progress(player, key: ValueKey(track.key)),
+        const SizedBox(height: 10),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            _ModeButton(player),
+            _Skip(player, forward: false),
+            _PlayButton(player, large: true),
+            _Skip(player, forward: true),
+            _QueueButton(player, gateway),
+          ],
+        ),
+        const SizedBox(height: 20),
+        _LyricsPanel(
+          track: track,
+          player: player,
+          library: library,
+          gateway: gateway,
+        ),
+      ],
+    );
+  }
+}
+
+class _LyricsPanel extends StatefulWidget {
+  const _LyricsPanel({
+    required this.track,
+    required this.player,
+    required this.library,
+    required this.gateway,
+  });
+
+  final Track track;
+  final Player player;
+  final Library library;
+  final Gateway gateway;
+
+  @override
+  State<_LyricsPanel> createState() => _LyricsPanelState();
+}
+
+class _LyricsPanelState extends State<_LyricsPanel>
+    with WidgetsBindingObserver {
+  Lyrics? _lyrics;
+  String? _error;
+  bool _loading = false;
+  int _generation = 0;
+  int _active = -1;
+  final _scroll = ScrollController();
+  double _lineHeight = 64;
+  StreamSubscription<Duration>? _subscription;
+  bool _current = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _load();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _current = ModalRoute.isCurrentOf(context) == true;
+    _syncSubscription();
+  }
+
+  void _follow() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients || _active < 0) return;
+      final position = _scroll.position;
+      final offset =
+          (_active * _lineHeight -
+                  position.viewportDimension / 2 +
+                  _lineHeight / 2)
+              .clamp(0.0, position.maxScrollExtent);
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _scroll.jumpTo(offset);
+        return;
+      }
+      _scroll.animateTo(
+        offset,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutQuart,
+      );
+    });
+  }
+
+  void _syncSubscription() {
+    if (_current &&
+        _lyrics?.timed == true &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      _active = _lyrics!.currentIndex(widget.player.position);
+      _subscription ??= widget.player.positionStream.listen((position) {
+        final next = _lyrics?.currentIndex(position) ?? -1;
+        if (mounted && next != _active) {
+          setState(() => _active = next);
+          _follow();
+        }
+      });
+    } else {
+      _subscription?.cancel();
+      _subscription = null;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _syncSubscription();
+    if (state == AppLifecycleState.resumed) {
+      setState(() {});
+      _follow();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _LyricsPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.track.key != widget.track.key ||
+        oldWidget.gateway != widget.gateway) {
+      _load();
+    }
+  }
+
+  void _show(String? raw) {
+    setState(() {
+      _loading = false;
+      _lyrics = raw == null ? null : Lyrics.parse(raw);
+      _active = _lyrics?.currentIndex(widget.player.position) ?? -1;
+    });
+    _syncSubscription();
+    _follow();
+  }
+
+  Future<void> _load() async {
+    final generation = ++_generation;
+    final track = widget.track;
+    _subscription?.cancel();
+    _subscription = null;
+    _error = null;
+    final cached = widget.library.lyric(track.key);
+    if (cached != null && cached.trim().isNotEmpty) {
+      _show(cached);
+      return;
+    }
+    _show(null);
+    if (!widget.gateway.canAccess(track)) return;
+    setState(() => _loading = true);
+    try {
+      final raw = await widget.gateway.lyrics(track);
+      if (!mounted || generation != _generation) return;
+      if (raw != null && raw.trim().isNotEmpty) {
+        widget.library.saveLyric(track, raw);
+      }
+      _show(raw);
+    } catch (error) {
+      if (mounted && generation == _generation) {
+        setState(() {
+          _loading = false;
+          _error = error is MusicError ? error.message : '歌词加载失败';
+        });
+      }
+    }
+  }
+
+  Future<void> _import() async {
+    final track = widget.track;
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['lrc', 'txt'],
+        dialogTitle: '选择歌词',
+      );
+      final path = result?.files.single.path;
+      if (path == null || !mounted) return;
+      final file = File(path);
+      if (await file.length() > 1024 * 1024) throw const MusicError('歌词文件过大');
+      final raw = await file.readAsString();
+      if (!mounted) return;
+      if (Lyrics.parse(raw).lines.isEmpty) throw const MusicError('没有可读取的歌词');
+      widget.library.saveLyric(track, raw);
+      if (track.key == widget.track.key) _load();
+    } catch (error) {
+      if (mounted) {
+        notice(
+          context,
+          error is MusicError
+              ? error.message
+              : '无法读取歌词，请选择 UTF-8 的 LRC 或 TXT 文件',
+        );
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    WidgetsBinding.instance.removeObserver(this);
+    _subscription?.cancel();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lyrics = _lyrics;
+    if (lyrics == null || lyrics.lines.isEmpty) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+        constraints: const BoxConstraints(minHeight: 52),
+        decoration: BoxDecoration(
+          color: context.colors.onSurface.withValues(alpha: .045),
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              Icons.lyrics_outlined,
+              size: 20,
+              color: context.colors.onSurfaceVariant,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _loading ? '正在加载歌词…' : _error ?? '暂无歌词',
+                style: context.type.bodyMedium?.copyWith(
+                  color: context.colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+            if (!_loading && widget.track.source == MusicSource.local)
+              TextButton(onPressed: _import, child: const Text('导入歌词'))
+            else if (_error != null)
+              TextButton(onPressed: _load, child: const Text('重试歌词')),
+          ],
+        ),
+      );
+    }
+    _lineHeight = MediaQuery.textScalerOf(context).scale(16) * 4;
+    return Container(
+      padding: const EdgeInsets.all(8),
+      decoration: _glass(context),
+      child: SizedBox(
+        height: math.min(lyrics.lines.length, 3) * _lineHeight,
+        child: ListView.builder(
+          key: ValueKey(widget.track.key),
+          controller: _scroll,
+          itemExtent: _lineHeight,
+          itemCount: lyrics.lines.length,
+          itemBuilder: (context, index) {
+            final line = lyrics.lines[index];
+            final selected = index == _active;
+            return Semantics(
+              selected: selected,
+              child: Material(
+                color: selected
+                    ? context.colors.primary.withValues(alpha: .09)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(16),
+                child: InkWell(
+                  onTap: line.at == null
+                      ? null
+                      : () => widget.player.seek(line.at!),
+                  borderRadius: BorderRadius.circular(16),
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Text(
+                        line.text,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: context.type.bodyLarge?.copyWith(
+                          height: 1.35,
+                          color: selected
+                              ? context.colors.primary
+                              : context.colors.onSurfaceVariant,
+                          fontWeight: selected
+                              ? FontWeight.w700
+                              : FontWeight.normal,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _ModeButton extends StatelessWidget {
+  const _ModeButton(this.player);
+  final Player player;
+
+  @override
+  Widget build(BuildContext context) {
+    final (icon, mode) = switch (player.repeat) {
+      RepeatMode.off => (Icons.trending_flat_rounded, '顺序播放'),
+      RepeatMode.all => (Icons.repeat_rounded, '列表循环'),
+      RepeatMode.one => (Icons.repeat_one_rounded, '单曲循环'),
+      RepeatMode.shuffle => (Icons.shuffle_rounded, '随机播放'),
+    };
+    return Semantics(
+      hint: '切换播放模式',
+      liveRegion: true,
+      child: IconButton(
+        tooltip: mode,
+        onPressed: player.cycleRepeat,
+        style: IconButton.styleFrom(
+          minimumSize: const Size.square(48),
+          visualDensity: VisualDensity.standard,
+        ),
+        icon: Icon(
+          icon,
+          color: player.repeat == RepeatMode.off
+              ? context.colors.onSurfaceVariant
+              : context.colors.primary,
+        ),
+      ),
+    );
+  }
+}
+
+class _PlayButton extends StatelessWidget {
+  const _PlayButton(this.player, {this.large = false});
+  final Player player;
+  final bool large;
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      shape: BoxShape.circle,
+      boxShadow: [
+        BoxShadow(
+          color: context.colors.primary.withValues(alpha: .28),
+          blurRadius: large ? 22 : 12,
+          offset: Offset(0, large ? 8 : 4),
+          spreadRadius: -3,
+        ),
+      ],
+    ),
+    child: IconButton.filled(
+      tooltip: player.error != null
+          ? '重试'
+          : player.playing
+          ? '暂停'
+          : '播放',
+      onPressed: player.toggle,
+      style: IconButton.styleFrom(
+        fixedSize: Size.square(large ? 72 : 48),
+        shape: const CircleBorder(),
+        visualDensity: VisualDensity.standard,
+      ),
+      iconSize: large ? 42 : 28,
+      icon: Icon(
+        player.error != null
+            ? Icons.refresh_rounded
+            : player.playing
+            ? Icons.pause_rounded
+            : Icons.play_arrow_rounded,
+      ),
+    ),
+  );
+}
+
+class _Skip extends StatelessWidget {
+  const _Skip(this.player, {required this.forward});
+  final Player player;
+  final bool forward;
+  @override
+  Widget build(BuildContext context) {
+    final enabled =
+        player.repeat == RepeatMode.all ||
+        (player.repeat == RepeatMode.shuffle && player.tracks.length > 1) ||
+        (forward ? player.index + 1 < player.tracks.length : player.index > 0);
+    return IconButton(
+      tooltip: forward ? '下一首' : '上一首',
+      iconSize: 32,
+      icon: Icon(
+        forward ? Icons.skip_next_rounded : Icons.skip_previous_rounded,
+      ),
+      onPressed: !enabled
+          ? null
+          : forward
+          ? player.skipToNext
+          : player.skipToPrevious,
+    );
+  }
+}
+
+class _Progress extends StatefulWidget {
+  const _Progress(this.player, {super.key});
+  final Player player;
+  @override
+  State<_Progress> createState() => _ProgressState();
+}
+
+class _ProgressState extends State<_Progress> with WidgetsBindingObserver {
+  double? _drag;
+  StreamSubscription<Duration>? _subscription;
+  bool _current = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _current = ModalRoute.isCurrentOf(context) == true;
+    _syncSubscription();
+  }
+
+  // The OS may stop rendering frames immediately on backgrounding. Cancel
+  // here instead of waiting for a StreamBuilder to rebuild on the next frame.
+  void _syncSubscription() {
+    if (_current &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      _subscription ??= widget.player.positionStream.listen((_) {
+        if (_drag == null) setState(() {});
+      });
+    } else {
+      _subscription?.cancel();
+      _subscription = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _subscription?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _syncSubscription();
+    if (state == AppLifecycleState.resumed) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final player = widget.player;
+    final duration = player.duration;
+    final length = duration?.inMilliseconds.toDouble() ?? 0;
+    final enabled = length > 0 && player.error == null && !player.busy;
+    final pos = _drag ?? player.position.inMilliseconds.toDouble();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 5,
+            trackShape: const RoundedRectSliderTrackShape(),
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 24),
+            inactiveTrackColor: context.colors.onSurface.withValues(alpha: .15),
+          ),
+          child: Slider(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            value: pos.clamp(0.0, length),
+            max: length > 0 ? length : 1,
+            semanticFormatterCallback: (v) =>
+                clock(Duration(milliseconds: v.round())),
+            onChanged: enabled ? (v) => setState(() => _drag = v) : null,
+            onChangeEnd: enabled
+                ? (v) {
+                    setState(() => _drag = null);
+                    player.seek(Duration(milliseconds: v.round()));
+                  }
+                : null,
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: DefaultTextStyle(
+            style: context.type.labelMedium!.copyWith(
+              color: context.colors.onSurfaceVariant,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              children: [
+                Text(clock(Duration(milliseconds: pos.round()))),
+                Text(clock(duration)),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _QueueButton extends StatelessWidget {
+  const _QueueButton(this.player, this.gateway);
+  final Player player;
+  final Gateway gateway;
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: '播放队列',
+    icon: Icon(
+      Icons.queue_music_rounded,
+      color: context.colors.onSurfaceVariant,
+    ),
+    onPressed: () async {
+      final close = await showModalBottomSheet<bool>(
+        context: context,
+        useSafeArea: true,
+        isScrollControlled: true,
+        showDragHandle: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
+        ),
+        backgroundColor: context.colors.surface,
+        builder: (context) => FractionallySizedBox(
+          heightFactor: .72,
+          child: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: ListenableBuilder(
+                listenable: player,
+                builder: (context, _) => Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '播放队列 · ${player.tracks.length}',
+                            style: context.type.titleLarge,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '停止并清空',
+                          icon: const Icon(Icons.stop_circle_outlined),
+                          onPressed: () => Navigator.pop(context, true),
+                        ),
+                        IconButton(
+                          tooltip: '关闭队列',
+                          icon: const Icon(Icons.close_rounded),
+                          onPressed: () => Navigator.pop(context),
+                        ),
+                      ],
+                    ),
+                    const Divider(),
+                    Expanded(
+                      child: ListView.builder(
+                        itemCount: player.tracks.length,
+                        itemBuilder: (context, i) => SongRow(
+                          song: player.tracks[i],
+                          gateway: gateway,
+                          selected: i == player.index,
+                          onTap: () {
+                            player.skipToQueueItem(i);
+                            Navigator.pop(context);
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      if (close == true) {
+        if (context.mounted && Navigator.canPop(context)) {
+          Navigator.pop(context);
+        }
+        await player.stop();
+      }
+    },
+  );
+}

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- LaunchBase is resolved separately for day and night. -->
+    <style name="LaunchTheme" parent="LaunchBase">
+        <item name="android:windowSplashScreenBackground">@color/launch_sky</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_emblem</item>
+    </style>
+</resources>

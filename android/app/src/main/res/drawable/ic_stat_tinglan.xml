@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The notification bar and themed launcher use the wave-note silhouette. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="192"
+    android:viewportHeight="192">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M109,34 C108,23 123,35 142,44 C170,56 174,82 159,97 C166,80 128,81 121,64 C121,87 130,116 117,134 C134,132 149,135 162,149 C132,132 108,163 69,163 C39,163 20,145 29,119 C41,84 92,78 102,107 C106,119 94,127 89,118 C81,107 59,126 70,137 C81,149 108,137 112,104 C115,85 110,53 109,34 Z" />
+</vector>

@@ -1,0 +1,8 @@
+name: openm_gateway
+publish_to: none
+
+environment:
+  sdk: ^3.10.4
+
+dependencies:
+  crypto: ^3.0.8

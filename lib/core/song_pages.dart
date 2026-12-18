@@ -1,0 +1,53 @@
+import 'music_server.dart';
+import 'track.dart';
+
+/// One query in one connection. The library can keep its pages across tab
+/// changes; an edited search uses a new instance, never the previous results.
+class SongPages {
+  SongPages(this._client, {this.query = ''});
+  final LibraryServer _client;
+  final String query;
+  final songs = <Track>[];
+  final _ids = <String>{};
+  int _offset = 0;
+  bool hasMore = true;
+  String? error;
+  bool refreshFailed = false;
+  Future<void>? _pending;
+  bool get loading => _pending != null;
+
+  Future<void> load({bool refresh = false}) {
+    if (!refresh && !hasMore) return Future.value();
+    return _pending ??= _read(refresh).whenComplete(() => _pending = null);
+  }
+
+  Future<void> _read(bool refresh) async {
+    error = null;
+    refreshFailed = false;
+    final offset = refresh ? 0 : _offset;
+    try {
+      final page = await _client.songPage(query: query, offset: offset);
+      // Some older servers ignore songOffset. Never keep requesting an
+      // identical page or pass a partial queue off as a complete library.
+      if (page.hasMore &&
+          (page.nextOffset <= offset ||
+              (offset > 0 &&
+                  page.songs.isNotEmpty &&
+                  page.songs.every((t) => _ids.contains(t.id))))) {
+        throw const MusicError('服务器重复返回同一页，请刷新曲库后重试');
+      }
+      if (refresh) {
+        songs.clear();
+        _ids.clear();
+      }
+      songs.addAll(page.songs.where((song) => _ids.add(song.id)));
+      _offset = page.nextOffset;
+      hasMore = page.hasMore;
+    } on MusicError catch (e) {
+      error = e.message;
+    } catch (_) {
+      error = '歌曲加载失败，请重试';
+    }
+    refreshFailed = refresh && error != null;
+  }
+}

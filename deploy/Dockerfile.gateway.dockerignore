@@ -1,0 +1,4 @@
+**
+!bin/openm_gateway.dart
+!deploy/gateway/pubspec.yaml
+!deploy/gateway/pubspec.lock
