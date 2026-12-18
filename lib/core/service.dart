@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
 import 'track.dart';
 
 /// A connection is a server or the offline library, not an individual
@@ -29,12 +33,21 @@ enum ServiceKind {
 
 /// Only non-secret preferences. No username, password, token or stream URL.
 class ServiceProfile {
-  const ServiceProfile._(this.kind, this.address, this.source, this.compatible);
+  const ServiceProfile._(
+    this.kind,
+    this.address,
+    this.source,
+    this.compatible,
+    this.name,
+    this.rememberLogin,
+  );
 
   static const local = ServiceProfile._(
     ServiceKind.local,
     '',
     MusicSource.local,
+    false,
+    '',
     false,
   );
 
@@ -43,6 +56,8 @@ class ServiceProfile {
     String address, {
     MusicSource source = MusicSource.kugou,
     bool compatible = false,
+    String name = '',
+    bool rememberLogin = false,
   }) {
     if (kind == ServiceKind.local) return local;
     final raw = address.trim();
@@ -65,7 +80,14 @@ class ServiceProfile {
       throw const MusicError('请填写 HTTPS 地址，不要包含账号、密码、参数或片段');
     }
     if (kind.serverSource case final serverSource?) {
-      return ServiceProfile._(kind, uri.toString(), serverSource, false);
+      return ServiceProfile._(
+        kind,
+        uri.toString(),
+        serverSource,
+        false,
+        name.trim(),
+        rememberLogin,
+      );
     }
     if (!compatible) {
       if (!{'', '/', '/api', '/api/'}.contains(uri.path)) {
@@ -76,11 +98,68 @@ class ServiceProfile {
     if (!MusicSource.metingSources.contains(source)) {
       throw const MusicError('请选择在线音源');
     }
-    return ServiceProfile._(kind, uri.toString(), source, compatible);
+    return ServiceProfile._(
+      kind,
+      uri.toString(),
+      source,
+      compatible,
+      name.trim(),
+      !compatible && rememberLogin,
+    );
   }
 
   final ServiceKind kind;
   final String address;
   final MusicSource source;
   final bool compatible;
+  final String name;
+  String get title => name.isEmpty ? kind.label : name;
+  final bool rememberLogin;
+
+  String get displayName =>
+      name.isNotEmpty ? name : Uri.parse(address).authority;
+
+  // An endpoint includes its path, port and protocol. Changing the default
+  // Meting source or the local nickname must not create a new credential slot.
+  String get key => sha256
+      .convert(utf8.encode(jsonEncode([kind.name, address, compatible])))
+      .toString();
+
+  ServiceProfile copyWith({String? name, bool? rememberLogin}) =>
+      ServiceProfile(
+        kind,
+        address,
+        compatible: compatible,
+        source: source,
+        name: name ?? this.name,
+        rememberLogin: rememberLogin ?? this.rememberLogin,
+      );
+
+  Map<String, Object> toJson() => {
+    'address': address,
+    'source': source.name,
+    'compatible': compatible,
+    'name': name,
+    'rememberLogin': rememberLogin,
+  };
+
+  static ServiceProfile? fromJson(ServiceKind kind, Object? data) {
+    if (data is! Map || data['address'] is! String) return null;
+    try {
+      return ServiceProfile(
+        kind,
+        data['address'] as String,
+        source: data['source'] == null
+            ? MusicSource.kugou
+            : sourceFromName(data['source']),
+        compatible: data['compatible'] == true,
+        name: data['name'] is String ? data['name'] as String : '',
+        rememberLogin: data['rememberLogin'] == true,
+      );
+    } on MusicError {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
 }

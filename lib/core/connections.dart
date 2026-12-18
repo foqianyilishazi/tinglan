@@ -7,6 +7,7 @@ import 'media_browser.dart';
 import 'meting.dart';
 import 'music_server.dart';
 import 'plex.dart';
+import 'server_logins.dart';
 import 'service.dart';
 import 'subsonic.dart';
 import 'track.dart';
@@ -17,13 +18,58 @@ typedef MusicConnection = ({ServiceProfile profile, Gateway gateway});
 /// Playback is process-wide. Only the explicitly selected session can resolve
 /// a queue item; probing another address never changes the active resolver.
 class ClientConnections {
-  ClientConnections(this.library, {http.Client Function()? client})
-    : _client = client;
+  ClientConnections(
+    this.library, {
+    http.Client Function()? client,
+    this.logins = const ServerLogins(),
+  }) : _client = client;
 
   final Library library;
+  final ServerLogins logins;
   final http.Client Function()? _client;
   MusicConnection? _current;
   MusicConnection? get current => _current;
+
+  Future<void> forget(ServiceProfile profile) async {
+    if (profile.rememberLogin) {
+      try {
+        await logins.delete(profile);
+      } catch (_) {
+        throw const MusicError('无法删除已存登录，请解锁设备后重试');
+      }
+    }
+    library.forgetProfile(profile);
+  }
+
+  /// Called on entry, never while testing. A login from a different server
+  /// must not be replaced when the address is edited.
+  Future<ServiceProfile> saveLogin(
+    ServiceProfile profile, {
+    required bool remember,
+    required ServerLogin login,
+    required bool forgetPrevious,
+  }) async {
+    final previous = library
+        .profilesFor(profile.kind)
+        .where((p) => p.key == profile.key)
+        .firstOrNull;
+    final hasLogin = previous?.rememberLogin == true;
+    final save =
+        remember && (login.username.isNotEmpty || login.secret.isNotEmpty);
+    try {
+      if (save) {
+        await logins.write(profile, login);
+      } else if (hasLogin && forgetPrevious) {
+        await logins.delete(profile);
+      }
+    } catch (_) {
+      throw MusicError(save ? '无法安全保存登录。取消勾选即可仅连接本次。' : '无法删除已存登录，请解锁设备后重试');
+    }
+    return profile.copyWith(
+      name: previous?.name,
+      rememberLogin: save || (hasLogin && !forgetPrevious),
+    );
+  }
 
   Future<Playable> resolve(Track track) async {
     final active = _current;

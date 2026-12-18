@@ -276,17 +276,15 @@ class Sleeve extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ClipRRect(
     borderRadius: BorderRadius.circular(size > 100 ? 22 : 11),
-    child: CustomPaint(
-      size: Size.square(size),
-      painter: RecordArt(
-        id.codeUnits.fold(0, (a, b) => (a * 31 + b) & 0x7fffffff),
-      ),
-    ),
+    child: CustomPaint(size: Size.square(size), painter: RecordArt.forId(id)),
   );
 }
 
 class RecordArt extends CustomPainter {
   const RecordArt(this.seed);
+  factory RecordArt.forId(String id) =>
+      RecordArt(id.codeUnits.fold(0, (a, b) => (a * 31 + b) & 0x7fffffff));
+  List<Color> get colors => swatches[seed % swatches.length];
   final int seed;
   // A miniature landscape of light, sun and flowing ribbons. Each song keeps
   // the same palette and composition at thumbnail and now-playing sizes.
@@ -301,7 +299,6 @@ class RecordArt extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final colors = swatches[seed % swatches.length];
     const rect = Rect.fromLTWH(0, 0, 300, 300);
     final p = Paint();
     canvas.scale(size.width / 300, size.height / 300);

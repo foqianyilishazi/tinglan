@@ -31,6 +31,8 @@ class Track {
     this.album = '',
     this.trackNumber,
     this.discNumber,
+    this.fileFormat,
+    this.bitrateKbps,
     this.playlistAddedAt,
     this.duration,
     this.source = MusicSource.local,
@@ -45,6 +47,41 @@ class Track {
   final String album;
   final int? trackNumber;
   final int? discNumber;
+
+  // Source metadata only. Never infer the decoder output or claim lossless
+  // playback based on an extension, a remote query string or a cache name.
+  final String? fileFormat;
+  final int? bitrateKbps;
+  String? get audioDetails {
+    final name = source == MusicSource.local ? path : null;
+    final ext =
+        fileFormat ??
+        (name != null && name.contains('.') ? name.split('.').last : null);
+    final parts = [
+      if (ext != null && _audioFormats.contains(ext.toLowerCase()))
+        ext.toUpperCase(),
+      if (bitrateKbps case final int rate when rate > 0 && rate <= 100000)
+        '$rate kbps',
+    ];
+    return parts.isEmpty ? null : parts.join('  ·  ');
+  }
+
+  static const _audioFormats = {
+    'mp3',
+    'flac',
+    'wav',
+    'aac',
+    'm4a',
+    'alac',
+    'opus',
+    'oga',
+    'ogg',
+    'wma',
+    'aiff',
+    'ape',
+    'dsf',
+    'dff',
+  };
 
   /// Only the time this occurrence was added to the playlist, not the date
   /// the recording was released or added to the music library.
@@ -98,7 +135,8 @@ Duration? trackDuration(Object? ms) =>
 typedef Playable = ({Uri uri, Duration? duration});
 
 class MusicError implements Exception {
-  const MusicError(this.message);
+  const MusicError(this.message, {this.retryable = false});
+  final bool retryable;
   final String message;
   @override
   String toString() => message;

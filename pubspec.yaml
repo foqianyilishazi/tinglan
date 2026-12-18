@@ -1,7 +1,7 @@
 name: openm
 description: 听澜 (OpenM) 个人音乐播放器
 publish_to: none
-version: 0.1.1+2
+version: 0.1.2+3
 
 environment:
   sdk: ^3.10.4

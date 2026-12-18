@@ -312,11 +312,11 @@ class Gateway {
       if (gatewayUri(address()) != uri) throw const MusicError('网关已切换，请重新尝试');
       return result;
     } on TimeoutException {
-      throw const MusicError('网关响应超时，请重试');
+      throw const MusicError('网关响应超时，请重试', retryable: true);
     } on FormatException {
       throw const MusicError('网关返回的数据格式不正确');
     } on http.ClientException {
-      throw const MusicError('无法连接网关，请检查网络或地址');
+      throw const MusicError('无法连接网关，请检查网络或地址', retryable: true);
     } on IOException {
       throw const MusicError('网络连接失败，请检查网关和证书');
     } finally {
@@ -344,7 +344,7 @@ Future<Uint8List> _fetch(
       503 => '音源暂不可用，请稍后再试',
       504 => '音源响应超时，请重试',
       _ => '网关请求失败（${response.statusCode}）',
-    });
+    }, retryable: const {500, 502, 503, 504}.contains(response.statusCode));
   }
   final body = BytesBuilder(copy: false);
   await for (final chunk in response.stream) {

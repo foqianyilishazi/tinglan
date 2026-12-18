@@ -10,6 +10,9 @@ import '../core/library.dart';
 import '../core/lyrics.dart';
 import '../core/track.dart';
 import '../playback/player.dart';
+import 'playback_queue.dart';
+import 'player_backdrop.dart';
+import 'sleep_timer.dart';
 import 'style.dart';
 import 'tracks.dart';
 
@@ -103,7 +106,7 @@ class MiniPlayer extends StatelessWidget {
                   if (box.maxWidth >= 480) _Skip(player, forward: false),
                   _PlayButton(player),
                   if (box.maxWidth >= 330) _Skip(player, forward: true),
-                  _QueueButton(player, gateway),
+                  QueueButton(player, gateway),
                 ],
               ),
             ),
@@ -165,9 +168,10 @@ class _NowPlaying extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([player, library]),
     builder: (context, _) {
+      final player = this.player;
       final song = player.current;
       final colors = context.colors;
-      final contrast = MediaQuery.highContrastOf(context);
+      final sleep = player is QueuePlayer ? sleepStatus(player) : null;
       return Scaffold(
         extendBodyBehindAppBar: true,
         appBar: AppBar(
@@ -175,50 +179,53 @@ class _NowPlaying extends StatelessWidget {
           scrolledUnderElevation: 0,
           centerTitle: true,
           titleSpacing: 4,
-          title: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.graphic_eq_rounded, size: 20, color: colors.primary),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  song == null
-                      ? '播放'
-                      : '${song.source.label}  ·  ${player.index + 1} / ${player.tracks.length}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: context.type.labelLarge?.copyWith(
-                    fontFeatures: const [FontFeature.tabularFigures()],
+          title: sleep != null
+              ? FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    sleep,
+                    style: context.type.titleSmall?.copyWith(
+                      color: colors.primary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
+                )
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.graphic_eq_rounded,
+                      size: 20,
+                      color: colors.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        song == null
+                            ? '播放'
+                            : '${song.source.label}  ·  ${player.index + 1} / ${queueLengthLabel(player)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.type.labelLarge?.copyWith(
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-            ],
-          ),
           leading: IconButton(
             tooltip: '收起播放器',
             icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 32),
             onPressed: () => Navigator.pop(context),
           ),
           actions: [
+            if (song != null && player is QueuePlayer) SleepTimerButton(player),
             if (song != null) SongMenu(song, library, player, gateway: gateway),
           ],
         ),
-        body: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: contrast
-                ? null
-                : LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      colors.primary.withValues(alpha: .19),
-                      const Color(0xff20cfcc).withValues(alpha: .11),
-                      colors.surface,
-                      colors.primary.withValues(alpha: .08),
-                    ],
-                    stops: const [0, .35, .7, 1],
-                  ),
-          ),
+        body: PlayerBackdrop(
+          track: song,
+          gateway: gateway,
           child: SafeArea(
             child: song == null
                 ? const Center(child: Text('队列已清空'))
@@ -376,6 +383,19 @@ class _Controls extends StatelessWidget {
                       color: context.colors.onSurfaceVariant,
                     ),
                   ),
+                  if (track.audioDetails case final String details)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        '源文件 · $details',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.type.labelMedium?.copyWith(
+                          color: context.colors.onSurfaceVariant,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -404,7 +424,7 @@ class _Controls extends StatelessWidget {
             _Skip(player, forward: false),
             _PlayButton(player, large: true),
             _Skip(player, forward: true),
-            _QueueButton(player, gateway),
+            QueueButton(player, gateway, expanded: true),
           ],
         ),
         const SizedBox(height: 20),
@@ -769,7 +789,9 @@ class _Skip extends StatelessWidget {
   final bool forward;
   @override
   Widget build(BuildContext context) {
+    final player = this.player;
     final enabled =
+        (forward && player is PagedPlayer && player.hasQueueTail) ||
         player.repeat == RepeatMode.all ||
         (player.repeat == RepeatMode.shuffle && player.tracks.length > 1) ||
         (forward ? player.index + 1 < player.tracks.length : player.index > 0);
@@ -892,88 +914,4 @@ class _ProgressState extends State<_Progress> with WidgetsBindingObserver {
       ],
     );
   }
-}
-
-class _QueueButton extends StatelessWidget {
-  const _QueueButton(this.player, this.gateway);
-  final Player player;
-  final Gateway gateway;
-  @override
-  Widget build(BuildContext context) => IconButton(
-    tooltip: '播放队列',
-    icon: Icon(
-      Icons.queue_music_rounded,
-      color: context.colors.onSurfaceVariant,
-    ),
-    onPressed: () async {
-      final close = await showModalBottomSheet<bool>(
-        context: context,
-        useSafeArea: true,
-        isScrollControlled: true,
-        showDragHandle: true,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
-        ),
-        backgroundColor: context.colors.surface,
-        builder: (context) => FractionallySizedBox(
-          heightFactor: .72,
-          child: SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: ListenableBuilder(
-                listenable: player,
-                builder: (context, _) => Column(
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            '播放队列 · ${player.tracks.length}',
-                            style: context.type.titleLarge,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: '停止并清空',
-                          icon: const Icon(Icons.stop_circle_outlined),
-                          onPressed: () => Navigator.pop(context, true),
-                        ),
-                        IconButton(
-                          tooltip: '关闭队列',
-                          icon: const Icon(Icons.close_rounded),
-                          onPressed: () => Navigator.pop(context),
-                        ),
-                      ],
-                    ),
-                    const Divider(),
-                    Expanded(
-                      child: ListView.builder(
-                        itemCount: player.tracks.length,
-                        itemBuilder: (context, i) => SongRow(
-                          song: player.tracks[i],
-                          gateway: gateway,
-                          selected: i == player.index,
-                          onTap: () {
-                            player.skipToQueueItem(i);
-                            Navigator.pop(context);
-                          },
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-      if (close == true) {
-        if (context.mounted && Navigator.canPop(context)) {
-          Navigator.pop(context);
-        }
-        await player.stop();
-      }
-    },
-  );
 }

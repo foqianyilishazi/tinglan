@@ -11,6 +11,7 @@ import '../core/music_server.dart';
 import '../core/track.dart';
 import '../core/webdav.dart';
 import '../playback/player.dart';
+import 'local_collection.dart';
 import 'now_playing.dart';
 import 'search.dart';
 import 'settings.dart';
@@ -235,7 +236,7 @@ class _ShellState extends State<Shell> {
             child: FittedBox(
               fit: BoxFit.scaleDown,
               child: Text(
-                widget.service?.kind.label ?? 'Subsonic',
+                widget.service?.title ?? 'Subsonic',
                 style: context.type.labelLarge?.copyWith(
                   color: context.colors.primary,
                 ),
@@ -354,7 +355,7 @@ class _ShellState extends State<Shell> {
               child: Padding(
                 padding: const EdgeInsets.only(bottom: 20),
                 child: ServerShortcuts(
-                  name: widget.service?.kind.label ?? '音乐库',
+                  name: widget.service?.title ?? '音乐库',
                   onSelect: (section) => _go(2, section: section),
                 ),
               ),
@@ -436,6 +437,8 @@ class _ShellState extends State<Shell> {
     Future<void> play() {
       if (live) return player.toggle();
       if (saved != null) {
+        final active = player;
+        if (active is RestorablePlayer) return active.restore(saved);
         return player.start(
           saved.tracks,
           saved.index,
@@ -581,6 +584,10 @@ class _ShellState extends State<Shell> {
             ],
           ),
         ),
+        if (_collectionPage == 0)
+          SliverToBoxAdapter(
+            child: LocalCollectionLinks(db, player, widget.gateway),
+          ),
         if (_collectionPage == 3) ...[
           SliverToBoxAdapter(
             child: Align(

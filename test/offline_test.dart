@@ -71,6 +71,38 @@ void main() {
     expect(library.bookmark, isNull);
   });
 
+  test('同曲多次出现，跨轮随机按精确位置恢复并剔除已经移除的缓存', () async {
+    var library = Library.open(dir);
+    addTearDown(() => library.dispose());
+    const other = Track(
+      id: '7',
+      title: '雨',
+      artist: '乙',
+      source: MusicSource.tencent,
+    );
+    for (final song in [_song, other]) {
+      final copy = File(library.cachePath(song))..writeAsBytesSync([1]);
+      library.cacheTrack(song, copy.path);
+    }
+    library.savePlayback(
+      [_song, other, _song],
+      2,
+      const Duration(seconds: 17),
+      RepeatMode.shuffle,
+      shuffle: (indices: [0, 2, 1, 2, 0, 1], cursor: 3),
+    );
+    library.dispose();
+    library = Library.open(dir);
+    expect(library.bookmark!.index, 2);
+    expect(library.bookmark!.shuffle!.cursor, 3);
+    await library.removeCache(other);
+    final bookmark = library.bookmark!;
+    expect(bookmark.index, 1);
+    expect(bookmark.shuffle!.indices, [0, 1, 1, 0]);
+    expect(bookmark.shuffle!.cursor, 2);
+    expect(bookmark.position, const Duration(seconds: 17));
+  });
+
   test('损坏的进度记录不阻断曲库，播到结尾归零，清空队列重启后不再恢复', () {
     var library = Library.open(dir);
     addTearDown(() => library.dispose());

@@ -19,6 +19,8 @@ const _row = {
   'artist': '小明',
   'album': '冬日',
   'duration': 123.5,
+  'suffix': 'flac',
+  'bitRate': 1080,
   'coverArt': 'album-5',
 };
 
@@ -477,6 +479,7 @@ void main() {
       expect(song.id, endsWith(':abc/123&456'));
       expect(song.id, isNot(contains(_user)));
       expect(song.artist, '小明');
+      expect(song.audioDetails, 'FLAC  ·  1080 kbps');
       expect(song.album, '冬日');
       expect(song.duration?.inMilliseconds, 123500);
       expect(await gateway.artwork(song), [1, 2]);

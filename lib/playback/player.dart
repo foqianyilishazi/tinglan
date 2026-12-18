@@ -10,7 +10,8 @@ import 'src/handler.dart';
 import 'src/protected_audio.dart';
 
 export '../core/track.dart' show RepeatMode;
-export 'src/handler.dart' show Player;
+export 'src/handler.dart'
+    show Player, QueuePlayer, RestorablePlayer, PagedPlayer;
 
 Future<PlaybackHandler>? _instance;
 
@@ -26,7 +27,12 @@ Future<PlaybackHandler> _initialize(
 ) async {
   if (Platform.isWindows || Platform.isLinux) {
     JustAudioMediaKit.ensureInitialized();
-    return PlaybackHandler(AudioPlayer(), resolve, headers: headers);
+    return PlaybackHandler(
+      AudioPlayer(),
+      resolve,
+      headers: headers,
+      prepareAhead: const Duration(seconds: 12),
+    );
   }
   if (!Platform.isAndroid && !Platform.isIOS && !Platform.isMacOS) {
     throw UnsupportedError('当前平台不支持音频播放');
@@ -38,6 +44,7 @@ Future<PlaybackHandler> _initialize(
       AudioPlayer(handleInterruptions: false),
       resolve,
       headers: headers,
+      prepareAhead: const Duration(seconds: 12),
     ),
     config: const AudioServiceConfig(
       androidNotificationChannelId: 'openm.playback',

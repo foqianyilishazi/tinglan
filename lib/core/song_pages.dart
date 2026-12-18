@@ -16,6 +16,24 @@ class SongPages {
   Future<void>? _pending;
   bool get loading => _pending != null;
 
+  /// Playback may outlive this page or the current search. Give it an
+  /// independent cursor without fetching the entire library before play.
+  SongPages continuation() => SongPages(_client, query: query)
+    .._ids.addAll(_ids)
+    .._offset = _offset
+    ..hasMore = hasMore;
+
+  Future<List<Track>> takeNext() async {
+    await load();
+    if (error case final String message) throw MusicError(message);
+    if (songs.isEmpty && hasMore) {
+      throw const MusicError('本页没有可播放的歌曲，请重试下一页');
+    }
+    final batch = List<Track>.of(songs);
+    songs.clear();
+    return batch;
+  }
+
   Future<void> load({bool refresh = false}) {
     if (!refresh && !hasMore) return Future.value();
     return _pending ??= _read(refresh).whenComplete(() => _pending = null);

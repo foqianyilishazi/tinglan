@@ -1,12 +1,17 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
-import 'package:just_audio/just_audio.dart';
+import 'package:just_audio/just_audio.dart' hide ShuffleOrder;
 
+import '../../core/resume.dart';
+import '../../core/song_pages.dart';
 import '../../core/track.dart';
 import 'protected_audio.dart';
+import 'shuffle_order.dart';
+import 'upcoming.dart';
 
 enum PlaybackUpdate { state, finished, cleared }
 
@@ -37,12 +42,34 @@ abstract interface class Player implements Listenable {
   Future<void> stop();
 }
 
+abstract interface class QueuePlayer implements Player {
+  Future<void> enqueue(Track song, {bool next = false});
+  Future<void> removeAt(int index);
+  void move(int from, int to);
+  DateTime? get sleepDeadline;
+  bool get sleepAfterTrack;
+  void setSleepTimer({Duration? duration, bool afterTrack = false});
+}
+
+abstract interface class RestorablePlayer implements Player {
+  Future<void> restore(PlaybackBookmark saved);
+}
+
+abstract interface class PagedPlayer implements Player {
+  bool get hasQueueTail;
+  Future<void> startPaged(SongPages pages, int index);
+}
+
 /// The queue belongs to the handler. Only the selected URI reaches just_audio.
 final class PlaybackHandler extends BaseAudioHandler
     with ChangeNotifier
-    implements Player {
-  PlaybackHandler(this._audio, this._resolve, {StreamHeaders? headers})
-    : _headers = headers {
+    implements QueuePlayer, RestorablePlayer, PagedPlayer {
+  PlaybackHandler(
+    this._audio,
+    this._resolve, {
+    StreamHeaders? headers,
+    this.prepareAhead,
+  }) : _headers = headers {
     // just_audio emits synchronously. Calling stop() or pause() inside its
     // completion callback writes to that same stream while it is firing.
     // Leave the dispatch first, and drop events superseded by a user action.
@@ -96,6 +123,7 @@ final class PlaybackHandler extends BaseAudioHandler
 
   AudioProcessingState _state = AudioProcessingState.idle;
   int _generation = 0;
+  int _pauseVersion = 0;
   bool _attached = false;
   bool _resumeAfterInterruption = false;
   Duration _loadingPosition = Duration.zero;
@@ -140,7 +168,50 @@ final class PlaybackHandler extends BaseAudioHandler
   late final positionStream = _positions.stream.distinct();
   @override
   RepeatMode repeat = RepeatMode.off;
-  _ShuffleOrder? _shuffle;
+  ShuffleOrder? _shuffle;
+  ShuffleSnapshot? get shuffleSnapshot => _shuffle?.snapshot;
+  final Duration? prepareAhead;
+  final _upcoming = Upcoming();
+  SongPages? _tail;
+  Future<void>? _expanding;
+  bool _retryPage = false;
+
+  @override
+  bool get hasQueueTail => _tail?.hasMore ?? false;
+
+  Timer? _sleepTimer;
+  @override
+  DateTime? sleepDeadline;
+  @override
+  bool sleepAfterTrack = false;
+
+  void _clearSleep() {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    sleepDeadline = null;
+    sleepAfterTrack = false;
+  }
+
+  @override
+  void setSleepTimer({Duration? duration, bool afterTrack = false}) {
+    _clearSleep();
+    if (current != null) {
+      if (afterTrack) {
+        sleepAfterTrack = true;
+        _upcoming.clear();
+      } else if (duration != null && duration > Duration.zero) {
+        sleepDeadline = DateTime.now().add(duration);
+        _sleepTimer = Timer(duration, () {
+          _clearSleep();
+          unawaited(pause());
+          notifyListeners();
+        });
+      }
+    }
+    _planUpcoming();
+    notifyListeners();
+  }
+
   @override
   String? error;
 
@@ -152,11 +223,47 @@ final class PlaybackHandler extends BaseAudioHandler
     int index, {
     Duration initialPosition = Duration.zero,
     RepeatMode? initialRepeat,
+  }) => _start(tracks, index, initialPosition, initialRepeat);
+
+  @override
+  Future<void> startPaged(SongPages pages, int index) => _start(
+    pages.songs,
+    index,
+    Duration.zero,
+    null,
+    tail: pages.continuation(),
+  );
+
+  @override
+  Future<void> restore(PlaybackBookmark saved) => _start(
+    saved.tracks,
+    saved.index,
+    saved.position,
+    saved.repeat,
+    shuffle: saved.shuffle,
+  );
+
+  Future<void> _start(
+    List<Track> tracks,
+    int index,
+    Duration position,
+    RepeatMode? mode, {
+    SongPages? tail,
+    ShuffleSnapshot? shuffle,
   }) async {
     if (index < 0 || index >= tracks.length) return;
-    if (initialRepeat != null) repeat = initialRepeat;
+    if (mode != null) repeat = mode;
+    _tail = tail;
+    _expanding = null;
+    _shuffle = shuffle == null
+        ? null
+        : ShuffleOrder.restore(tracks.length, shuffle);
+    _replaceTracks(tracks);
+    await _load(index, position);
+  }
+
+  void _replaceTracks(List<Track> tracks) {
     this.tracks = List.unmodifiable(tracks);
-    _shuffle = null;
     queue.add([
       for (final track in tracks)
         MediaItem(
@@ -167,7 +274,110 @@ final class PlaybackHandler extends BaseAudioHandler
           duration: track.duration,
         ),
     ]);
-    await _load(index, initialPosition);
+  }
+
+  @override
+  Future<void> enqueue(Track song, {bool next = false}) async {
+    if (current == null) return start([song], 0);
+    final slot = next ? index + 1 : tracks.length;
+    _shuffle?.edit((i) => i >= slot ? i + 1 : i, added: [slot], next: next);
+    _replaceTracks(tracks.toList()..insert(slot, song));
+    _publish(itemChanged: true);
+  }
+
+  @override
+  void move(int from, int to) {
+    if (from == to ||
+        from < 0 ||
+        to < 0 ||
+        from >= tracks.length ||
+        to >= tracks.length) {
+      return;
+    }
+    int remap(int i) {
+      if (i == from) return to;
+      if (from < i && i <= to) return i - 1;
+      if (to <= i && i < from) return i + 1;
+      return i;
+    }
+
+    final updated = tracks.toList();
+    updated.insert(to, updated.removeAt(from));
+    _shuffle?.edit(remap);
+    index = remap(index);
+    _replaceTracks(updated);
+    _publish(itemChanged: true);
+  }
+
+  @override
+  Future<void> removeAt(int slot) async {
+    if (slot < 0 || slot >= tracks.length) return;
+    if (tracks.length == 1) return stop();
+    final updated = tracks.toList()..removeAt(slot);
+    int remap(int i) => i == slot ? -1 : (i > slot ? i - 1 : i);
+    if (slot == index) {
+      final next = _shuffle?.move(1);
+      _shuffle?.edit(remap);
+      _replaceTracks(updated);
+      return _load(
+        next == null ? slot.clamp(0, updated.length - 1) : remap(next),
+        Duration.zero,
+        playWhenReady: playing,
+      );
+    }
+    _shuffle?.edit(remap);
+    index = remap(index);
+    _replaceTracks(updated);
+    _publish(itemChanged: true);
+  }
+
+  // A list may scroll or refresh independently while an old queue plays.
+  // Never attach late results to a different queue or a different account.
+  Future<void> _expand() {
+    final tail = _tail;
+    if (tail == null || !tail.hasMore) return Future.value();
+    return _expanding ??= tail
+        .takeNext()
+        .then((batch) {
+          if (!identical(tail, _tail)) return;
+          if (batch.isNotEmpty) {
+            _shuffle?.edit(
+              (i) => i,
+              added: List.generate(batch.length, (i) => tracks.length + i)
+                ..shuffle(),
+            );
+            _replaceTracks([...tracks, ...batch]);
+          }
+          _publish();
+        })
+        .whenComplete(() {
+          if (identical(tail, _tail)) _expanding = null;
+        });
+  }
+
+  bool get _atBoundary => _shuffle?.atRoundEnd ?? (index == tracks.length - 1);
+
+  void _planUpcoming() {
+    final ahead = prepareAhead;
+    final end = duration;
+    if (ahead == null ||
+        !playing ||
+        sleepAfterTrack ||
+        _state != AudioProcessingState.ready ||
+        end == null ||
+        repeat == RepeatMode.one ||
+        (hasQueueTail && _atBoundary)) {
+      _upcoming.clear();
+      return;
+    }
+    final next = repeat == RepeatMode.shuffle
+        ? _shuffle?.upcoming
+        : (_canSkip(1) ? (index + 1) % tracks.length : null);
+    if (next == null || next == index || tracks[next].offlineAvailable) {
+      _upcoming.clear();
+      return;
+    }
+    _upcoming.schedule(tracks[next], end - position - ahead, _resolve);
   }
 
   @override
@@ -183,16 +393,30 @@ final class PlaybackHandler extends BaseAudioHandler
       ? Duration.zero
       : position;
 
-  Future<void> _load(int index, Duration initialPosition) async {
+  Future<void> _load(
+    int index,
+    Duration initialPosition, {
+    bool playWhenReady = true,
+    int? automaticSkips,
+    bool retry = false,
+  }) async {
     if (index < 0 || index >= tracks.length) return;
     final generation = ++_generation;
     _releaseStream();
     final track = tracks[index];
+    final prepared = automaticSkips != null ? _upcoming.take(track) : null;
+    _upcoming.clear();
+    if (sleepAfterTrack && !retry) _clearSleep();
+    _retryPage = false;
     this.index = index;
+    if (repeat == RepeatMode.shuffle) {
+      _shuffle ??= ShuffleOrder(tracks.length, index);
+    }
     _resumeAfterInterruption = false;
     _attached = false;
     _state = AudioProcessingState.loading;
-    playing = true; // Playback intent, including while resolving or buffering.
+    // Playback intent, including while resolving or buffering.
+    playing = playWhenReady;
     duration = track.duration;
     error = null;
     _loadingPosition = _resumePosition(initialPosition, track.duration);
@@ -204,7 +428,9 @@ final class PlaybackHandler extends BaseAudioHandler
       if (generation != _generation) return;
       await _audio.stop();
       if (generation != _generation) return;
-      final playable = await _resolve(track);
+      final cached = prepared == null ? null : await prepared;
+      if (generation != _generation) return;
+      final playable = cached ?? await _resolve(track);
       if (generation != _generation) return;
       _loadingPosition = _resumePosition(_loadingPosition, playable.duration);
       _attached = true;
@@ -225,8 +451,41 @@ final class PlaybackHandler extends BaseAudioHandler
       if (_positions.hasListener) _positions.add(position);
       if (playing) _beginPlay();
       _publish(itemChanged: true);
+      if (generation == _generation &&
+          hasQueueTail &&
+          !sleepAfterTrack &&
+          repeat != RepeatMode.one &&
+          (_shuffle == null ? this.index >= tracks.length - 2 : _atBoundary)) {
+        _expand().ignore();
+      }
     } catch (e) {
-      if (generation == _generation) _fail(e);
+      if (generation != _generation) return;
+      final transient =
+          e is TimeoutException ||
+          e is SocketException ||
+          (e is MusicError && e.retryable);
+      if (transient && playing) {
+        if (!retry) {
+          _attached = false;
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          if (generation != _generation) return;
+          if (playing) {
+            return _load(
+              this.index,
+              initialPosition,
+              automaticSkips: automaticSkips,
+              retry: true,
+            );
+          }
+        } else if (automaticSkips != null &&
+            automaticSkips > 0 &&
+            repeat != RepeatMode.one &&
+            !sleepAfterTrack &&
+            (!_atBoundary || hasQueueTail)) {
+          return _forward(automatic: true, skips: automaticSkips - 1);
+        }
+      }
+      _fail(e);
     }
   }
 
@@ -242,14 +501,62 @@ final class PlaybackHandler extends BaseAudioHandler
     if (automatic && repeat == RepeatMode.one) return index;
     if (!_canSkip(step)) return null;
     if (repeat == RepeatMode.shuffle) {
-      final order = _shuffle ??= _ShuffleOrder(tracks.length, index);
-      return order.move(step);
+      return _shuffle!.move(step);
     }
     return (index + step) % tracks.length;
   }
 
   @override
-  Future<void> skipToNext() => _load(_advance(1) ?? -1, Duration.zero);
+  Future<void> skipToNext() => _forward();
+
+  Future<void> _forward({bool automatic = false, int skips = 2}) async {
+    if (current == null) return;
+    final pauseVersion = _pauseVersion;
+    if (hasQueueTail &&
+        _atBoundary &&
+        !(automatic && repeat == RepeatMode.one)) {
+      final generation = _generation;
+      if (automatic) {
+        final wasLoaded = _loaded;
+        _attached = false;
+        // At EOF just_audio keeps the playing intent. Release it even when
+        // the final server page turns out to be empty.
+        if (wasLoaded) unawaited(_guard(_audio.pause));
+        _state = AudioProcessingState.loading;
+        _loadingPosition = Duration.zero;
+        _publish();
+      }
+      try {
+        await _expand();
+      } catch (e) {
+        if (generation == _generation && _atBoundary) {
+          _retryPage = true;
+          _fail(e);
+          return;
+        }
+      }
+      if (generation != _generation) return;
+    }
+    final next = _advance(1, automatic: automatic);
+    if (next != null) {
+      return _load(
+        next,
+        Duration.zero,
+        playWhenReady: playing || (!automatic && pauseVersion == _pauseVersion),
+        automaticSkips: automatic ? skips : null,
+      );
+    }
+    if (automatic || _retryPage) {
+      _retryPage = false;
+      error = null;
+      _state = AudioProcessingState.completed;
+      if (playing) {
+        await pause();
+      } else {
+        _publish();
+      }
+    }
+  }
 
   @override
   Future<void> skipToPrevious() => _load(_advance(-1) ?? -1, Duration.zero);
@@ -261,6 +568,7 @@ final class PlaybackHandler extends BaseAudioHandler
   Future<void> play() async {
     _resumeAfterInterruption = false;
     if (current == null || playing) return;
+    if (_retryPage) return _forward();
     if (error != null || _state == AudioProcessingState.completed) {
       return skipToQueueItem(index);
     }
@@ -285,6 +593,7 @@ final class PlaybackHandler extends BaseAudioHandler
   }
 
   Future<void> _pause() async {
+    ++_pauseVersion;
     if (!playing) return;
     playing = false;
     // Invalidate the previous play Future, but not a pending source load.
@@ -305,7 +614,11 @@ final class PlaybackHandler extends BaseAudioHandler
     if (end != null && position > end) position = end;
     final generation = _generation;
     await _guard(() => _audio.seek(position));
-    if (generation == _generation) _broadcastState();
+    if (generation == _generation) {
+      _upcoming.clear();
+      _planUpcoming();
+      _broadcastState();
+    }
   }
 
   Future<void> _guard(Future<void> Function() command) async {
@@ -337,14 +650,14 @@ final class PlaybackHandler extends BaseAudioHandler
       ProcessingState.idle => AudioProcessingState.idle,
     };
     if (state == AudioProcessingState.completed && _state != state && playing) {
-      final next = _advance(1, automatic: true);
-      if (next != null) {
-        onUpdate?.call(PlaybackUpdate.finished);
-        unawaited(_load(next, Duration.zero));
-        return;
+      onUpdate?.call(PlaybackUpdate.finished);
+      if (sleepAfterTrack) {
+        _clearSleep();
+        _state = state;
+        unawaited(pause());
+      } else {
+        unawaited(_forward(automatic: true));
       }
-      _state = state;
-      unawaited(pause());
       return;
     }
     final length = playback.duration ?? duration;
@@ -395,6 +708,10 @@ final class PlaybackHandler extends BaseAudioHandler
     _resumeAfterInterruption = false;
     _attached = false;
     _state = AudioProcessingState.idle;
+    _clearSleep();
+    _tail = null;
+    _expanding = null;
+    _retryPage = false;
     tracks = const [];
     _shuffle = null;
     index = -1;
@@ -435,12 +752,15 @@ final class PlaybackHandler extends BaseAudioHandler
   void _setMode(RepeatMode mode) {
     if (mode == repeat) return;
     repeat = mode;
-    _shuffle = null;
+    _shuffle = mode == RepeatMode.shuffle && current != null
+        ? ShuffleOrder(tracks.length, index)
+        : null;
     _publish();
   }
 
   void _publish({bool itemChanged = false}) {
     _syncTicker();
+    _planUpcoming();
     if (itemChanged) {
       mediaItem.add(
         current == null
@@ -456,7 +776,7 @@ final class PlaybackHandler extends BaseAudioHandler
     final controls = <MediaControl>[
       if (_canSkip(-1)) MediaControl.skipToPrevious,
       if (current != null) playing ? MediaControl.pause : MediaControl.play,
-      if (_canSkip(1)) MediaControl.skipToNext,
+      if (_canSkip(1) || hasQueueTail) MediaControl.skipToNext,
       if (current != null) MediaControl.stop,
     ];
     playbackState.add(
@@ -494,45 +814,5 @@ final class PlaybackHandler extends BaseAudioHandler
       ),
     );
     onUpdate?.call(PlaybackUpdate.state);
-  }
-}
-
-/// Shuffle occurrences, not song IDs. Keep at most two rounds so that going
-/// back across a boundary and then forward retraces the actual selections.
-class _ShuffleOrder {
-  _ShuffleOrder(this._count, int current)
-    : _indices = List.generate(_count, (i) => i)..shuffle() {
-    _indices[_indices.indexOf(current)] = _indices.first;
-    _indices.first = current;
-  }
-
-  final int _count;
-  final List<int> _indices;
-  int _cursor = 0;
-
-  int move(int step) {
-    if (_cursor + step == _indices.length) {
-      final next = _roundAfter(_indices.last);
-      if (_indices.length > _count) {
-        _indices.removeRange(0, _count);
-        _cursor -= _count;
-      }
-      _indices.addAll(next);
-    } else if (_cursor + step < 0) {
-      if (_indices.length > _count) _indices.length = _count;
-      _indices.insertAll(0, _roundAfter(_indices.first).reversed);
-      _cursor += _count;
-    }
-    _cursor += step;
-    return _indices[_cursor];
-  }
-
-  List<int> _roundAfter(int previous) {
-    final order = List.generate(_count, (i) => i)..shuffle();
-    if (order.first == previous) {
-      order.first = order.last;
-      order.last = previous;
-    }
-    return order;
   }
 }

@@ -265,6 +265,9 @@ class _ServerSongsState extends State<ServerSongs> {
             sliver: Songs(
               songs,
               widget.player,
+              onPlay: widget.player is PagedPlayer && pages.hasMore
+                  ? (i) => (widget.player as PagedPlayer).startPaged(pages, i)
+                  : null,
               library: widget.library,
               gateway: widget.gateway,
             ),

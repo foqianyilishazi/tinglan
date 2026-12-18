@@ -12,10 +12,12 @@ class ServicePicker extends StatefulWidget {
     super.key,
     required this.onPick,
     this.saved,
+    this.onSaved,
     this.onPrivacy,
   });
   final ValueChanged<ServiceKind> onPick;
   final ServiceKind? saved;
+  final VoidCallback? onSaved;
   final VoidCallback? onPrivacy;
 
   @override
@@ -153,6 +155,19 @@ class _ServicePickerState extends State<ServicePicker> {
                 ),
               ),
             ),
+            if (widget.onSaved != null)
+              if (width >= MediaQuery.textScalerOf(context).scale(450))
+                TextButton.icon(
+                  onPressed: widget.onSaved,
+                  icon: const Icon(Icons.dns_outlined),
+                  label: const Text('已存服务器'),
+                )
+              else
+                IconButton(
+                  tooltip: '已存服务器',
+                  onPressed: widget.onSaved,
+                  icon: const Icon(Icons.dns_outlined),
+                ),
             if (canToggle)
               IconButton(
                 tooltip: list ? '切换为唱片视图' : '切换为列表视图',

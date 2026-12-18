@@ -17,8 +17,12 @@ class PlaybackHistory with WidgetsBindingObserver {
   final PlaybackHandler _player;
   final Library _library;
   Timer? _timer;
+  String? _marked;
 
   void _onUpdate(PlaybackUpdate update) {
+    if (_player.current == null || update == PlaybackUpdate.cleared) {
+      _marked = null;
+    }
     if (update == PlaybackUpdate.cleared) {
       _write(_library.clearPlayback);
       return;
@@ -42,12 +46,16 @@ class PlaybackHistory with WidgetsBindingObserver {
       return;
     }
     _write(() {
-      if (_player.playing) _library.markPlayed(track);
+      if (_player.playing && !ended && _marked != track.key) {
+        _library.markPlayed(track);
+        _marked = track.key;
+      }
       _library.savePlayback(
         _player.tracks,
         _player.index,
         ended ? Duration.zero : _player.position,
         _player.repeat,
+        shuffle: _player.shuffleSnapshot,
       );
     });
   }

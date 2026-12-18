@@ -240,6 +240,8 @@ class SubsonicClient extends LibraryServer {
           title: title,
           artist: _text(row['displayArtist']) ?? _text(row['artist']) ?? '未知歌手',
           album: _text(row['album']) ?? '',
+          fileFormat: _text(row['suffix']),
+          bitrateKbps: int.tryParse(row['bitRate'].toString()),
           trackNumber: positiveTrackNumber(row['track']),
           discNumber: positiveTrackNumber(row['discNumber']),
           playlistAddedAt: keepRepeats

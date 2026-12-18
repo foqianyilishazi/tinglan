@@ -7,6 +7,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:openm/core/library.dart';
+import 'package:openm/core/music_server.dart';
+import 'package:openm/core/song_pages.dart';
 import 'package:openm/core/track.dart';
 import 'package:openm/playback/history.dart';
 import 'package:openm/playback/player.dart';
@@ -44,7 +46,7 @@ void main() {
   late Future<Playable> Function(Track) resolve;
   late List<Track> resolved;
 
-  setUp(() {
+  void initPlayer() {
     audio = _Audio();
     resolved = [];
     resolve = (track) async => source(track);
@@ -54,7 +56,9 @@ void main() {
     });
     player = handler;
     addTearDown(audio.dispose);
-  });
+  }
+
+  setUp(initPlayer);
 
   test('空队列与越界操作不播放、不替换现有队列', () async {
     await player.start([], 0);
@@ -683,6 +687,281 @@ void main() {
     );
     expect(audio.plays, hasLength(1));
   });
+  test('队列按出现位置编辑，系统队列同步，删除暂停的当前歌曲不会偷播', () async {
+    await player.start([local, local, remote], 1);
+    audio.tick(const Duration(seconds: 9));
+    handler.move(1, 2);
+    expect(player.index, 2);
+    handler.move(0, 2);
+    expect(player.index, 1);
+    await handler.enqueue(remote, next: true);
+    await handler.enqueue(local);
+    expect(player.tracks, [remote, local, remote, local, local]);
+    await handler.removeAt(0);
+    expect(player.index, 0);
+    expect(handler.playbackState.value.queueIndex, 0);
+    expect(
+      handler.queue.value.map((i) => i.id),
+      player.tracks.map((i) => i.key),
+    );
+    expect(player.position, const Duration(seconds: 9));
+    expect(audio.plays, hasLength(1));
+    await handler.pause();
+    await handler.removeAt(0);
+    expect(player.current, remote);
+    expect(player.playing, isFalse);
+    expect(audio.plays, hasLength(1));
+    while (player.current != null) {
+      await handler.removeAt(0);
+    }
+    expect(handler.queue.value, isEmpty);
+  });
+
+  test('随机队列改序、下一首插播和断点恢复保留当前轮的实际顺序', () async {
+    await player.start(
+      [local, local, local],
+      2,
+      initialRepeat: RepeatMode.shuffle,
+    );
+    await handler.enqueue(remote, next: true);
+    handler.move(3, 0);
+    await handler.removeAt(1);
+    await player.skipToNext();
+    expect(player.current, remote);
+    final snapshot = handler.shuffleSnapshot!;
+    final saved = (
+      tracks: player.tracks,
+      index: player.index,
+      position: const Duration(seconds: 9),
+      repeat: player.repeat,
+      shuffle: snapshot,
+    );
+    await player.stop();
+    await handler.restore(saved);
+    expect(player.position, saved.position);
+    await player.skipToPrevious();
+    expect(player.index, snapshot.indices.first);
+    await player.skipToNext();
+    expect(player.current, remote);
+    await player.skipToNext();
+    expect(player.index, snapshot.indices.last);
+  });
+
+  testWidgets('播完本首优先于循环，定时到期暂停保留进度，停止清除定时', (tester) async {
+    // Subscribe to synchronous native events in the widget's fake clock zone.
+    initPlayer();
+    await player.start(songs, 0, initialRepeat: RepeatMode.one);
+    handler.setSleepTimer(afterTrack: true);
+    audio.emit(ProcessingState.completed);
+    await tester.pump();
+    expect(player.playing, isFalse);
+    expect(handler.sleepAfterTrack, isFalse);
+    expect(audio.plays, hasLength(1));
+    await handler.play();
+    audio.tick(const Duration(seconds: 6));
+    handler.setSleepTimer(duration: minute);
+    await tester.pump(minute);
+    expect(player.playing, isFalse);
+    expect(player.position, const Duration(seconds: 6));
+    expect(handler.sleepDeadline, isNull);
+    handler.setSleepTimer(duration: minute);
+    await handler.stop();
+    expect(handler.sleepDeadline, isNull);
+  });
+
+  test('分页预取只拉一次，跨页去重并沿用搜索，等待时暂停不偷播', () async {
+    final client = _Catalog();
+    final pages = SongPages(client, query: '春');
+    await pages.load();
+    await handler.startPaged(pages, 0);
+    expect(handler.hasQueueTail, isTrue);
+    audio.emit(ProcessingState.completed);
+    await flush();
+    expect(handler.busy, isTrue);
+    await handler.pause();
+    client.more.complete([local, _third]);
+    await flush();
+    expect(client.calls, [('春', 0), ('春', 2)]);
+    expect(pages.songs, [local]);
+    expect(player.tracks, [local, _third]);
+    expect(player.current, _third);
+    expect(player.playing, isFalse);
+    expect(handler.hasQueueTail, isFalse);
+    expect(audio.plays, hasLength(1));
+  });
+
+  test('手动切到下一页后拔耳机，即便首曲还在解析也不得发声', () async {
+    final client = _Catalog();
+    final pages = SongPages(client);
+    await pages.load();
+    final first = Completer<Playable>();
+    resolve = (song) async => song == local ? first.future : source(song);
+    final starting = handler.startPaged(pages, 0);
+    await flush();
+    final next = handler.skipToNext();
+    await handler.onBecomingNoisy();
+    client.more.complete([_third]);
+    await next;
+    first.complete(source(local));
+    await starting;
+    expect(player.current, _third);
+    expect(player.playing, isFalse);
+    expect(audio.plays, isEmpty);
+  });
+
+  test('移除随机模式当前项前进至原下一项，保留已播放顺序', () async {
+    await handler.restore((
+      tracks: [local, remote, _third],
+      index: 0,
+      position: Duration.zero,
+      repeat: RepeatMode.shuffle,
+      shuffle: (indices: [1, 0, 2], cursor: 1),
+    ));
+    await handler.removeAt(0);
+    expect(handler.current, _third);
+    await handler.skipToPrevious();
+    expect(handler.current, remote);
+  });
+
+  test('请求的最后一页为空时原生层也进入暂停', () async {
+    final client = _Catalog();
+    final pages = SongPages(client);
+    await pages.load();
+    await handler.startPaged(pages, 0);
+    audio.emit(ProcessingState.completed);
+    await flush();
+    client.more.complete([]);
+    await flush();
+    expect(handler.playing, isFalse);
+    expect(audio.playerEvent.playing, isFalse);
+    expect(handler.busy, isFalse);
+    expect(handler.error, isNull);
+  });
+
+  test('翻页中的用户换队列、停止优先于旧请求', () async {
+    for (final stop in [false, true]) {
+      final client = _Catalog();
+      final pages = SongPages(client);
+      await pages.load();
+      await handler.startPaged(pages, 0);
+      audio.emit(ProcessingState.completed);
+      await flush();
+      if (stop) {
+        await handler.stop();
+      } else {
+        await handler.start([remote], 0);
+      }
+      client.more.complete([_third]);
+      await flush();
+      expect(player.tracks, stop ? isEmpty : equals([remote]));
+      expect(handler.hasQueueTail, isFalse);
+    }
+  });
+
+  test('翻页失败可在当前边界重试，不重复播放上一首', () async {
+    final client = _Catalog();
+    final pages = SongPages(client);
+    await pages.load();
+    await handler.startPaged(pages, 0);
+    client.more.completeError(const MusicError('连接超时'));
+    await flush();
+    client.more = Completer<List<Track>>();
+    audio.emit(ProcessingState.completed);
+    await flush();
+    client.more.completeError(const MusicError('连接超时'));
+    await flush();
+    expect(player.error, '连接超时');
+    client.more = Completer<List<Track>>()..complete([_third]);
+    await handler.play();
+    expect(player.current, _third);
+    expect(player.error, isNull);
+    expect(resolved, [local, _third]);
+  });
+
+  testWidgets('自然切歌只重试瞬态错误一次，跳过失败项；手选和拒绝访问不连跳', (tester) async {
+    // Subscribe to synchronous native events in the widget's fake clock zone.
+    initPlayer();
+    resolve = (song) async {
+      if (song == remote) throw TimeoutException('timeout');
+      return source(song);
+    };
+    await player.start([local, remote, _third], 0);
+    audio.emit(ProcessingState.completed);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(resolved, [local, remote, remote, _third]);
+    expect(player.current, _third);
+    expect(player.error, isNull);
+    resolve = (song) async {
+      if (song == remote) throw const MusicError('身份验证失败');
+      return source(song);
+    };
+    await player.start([local, remote, _third], 0);
+    audio.emit(ProcessingState.completed);
+    await tester.pump();
+    expect(player.error, '身份验证失败');
+    expect(player.current, remote);
+    expect(resolved, [local, remote, remote, _third, local, remote]);
+  });
+
+  testWidgets('连续网络故障最多跳过两项，到达上限后停在失败歌曲供手动重试', (tester) async {
+    initPlayer();
+    resolve = (song) async {
+      if (song == remote) throw const MusicError('连接超时', retryable: true);
+      return source(song);
+    };
+    await player.start([local, remote, remote, remote, _third], 0);
+    audio.emit(ProcessingState.completed);
+    await tester.pump();
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(player.index, 3);
+    expect(player.error, '连接超时');
+    expect(player.playing, isFalse);
+    expect(resolved.where((track) => track == remote), hasLength(6));
+    resolve = (song) async => source(song);
+    await handler.play();
+    expect(player.index, 3);
+    expect(player.error, isNull);
+  });
+
+  testWidgets('网络退避过程中切歌使旧重试失效', (tester) async {
+    resolve = (song) async {
+      if (song == remote) throw const MusicError('连接超时', retryable: true);
+      return source(song);
+    };
+    unawaited(player.start(songs, 1));
+    await tester.pump();
+    await player.skipToQueueItem(0);
+    await tester.pump(const Duration(seconds: 1));
+    expect(resolved, [remote, local]);
+    expect(player.current, local);
+    expect(player.error, isNull);
+  });
+
+  testWidgets('只预解析下一首，暂停取消计划，正常切歌复用结果', (tester) async {
+    final prefetcher = PlaybackHandler(audio, (song) async {
+      resolved.add(song);
+      return source(song);
+    }, prepareAhead: const Duration(seconds: 12));
+    await prefetcher.start(songs, 0);
+    await tester.pump(const Duration(seconds: 37));
+    expect(resolved, [local]);
+    await prefetcher.pause();
+    await tester.pump(const Duration(seconds: 2));
+    expect(resolved, [local]);
+    await prefetcher.play();
+    await prefetcher.seek(const Duration(seconds: 40));
+    await tester.pump(const Duration(seconds: 1));
+    expect(resolved, songs);
+    expect(audio.sources, hasLength(1));
+    audio.emit(ProcessingState.completed);
+    await tester.pump();
+    expect(resolved, songs);
+    expect(audio.sources, hasLength(2));
+    await prefetcher.stop();
+  });
 }
 
 class _Audio extends Fake implements AudioPlayer {
@@ -766,5 +1045,23 @@ class _Audio extends Fake implements AudioPlayer {
   Future<void> dispose() async {
     await _events.close();
     await _positions.close();
+  }
+}
+
+const _third = Track(id: '3', title: '晚春', artist: '丙', path: '/music/c.mp3');
+
+class _Catalog extends Fake implements LibraryServer {
+  final calls = <(String, int)>[];
+  var more = Completer<List<Track>>();
+
+  @override
+  Future<({List<Track> songs, int nextOffset, bool hasMore})> songPage({
+    int offset = 0,
+    int limit = 100,
+    String query = '',
+  }) async {
+    calls.add((query, offset));
+    if (offset == 0) return (songs: [local], nextOffset: 2, hasMore: true);
+    return (songs: await more.future, nextOffset: 4, hasMore: false);
   }
 }

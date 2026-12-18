@@ -49,6 +49,17 @@ class Library extends ChangeNotifier {
       source TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL,
       artist TEXT NOT NULL, album TEXT, durationMs INTEGER, path TEXT NOT NULL,
       PRIMARY KEY(source, id))''');
+    // Promote legacy local timestamps in chronological order. A single
+    // sequence keeps cached and local replays ordered even in the same ms.
+    _db.execute('''CREATE TABLE IF NOT EXISTS recent_plays(
+      position INTEGER PRIMARY KEY, trackKey TEXT NOT NULL UNIQUE);
+      INSERT OR IGNORE INTO recent_plays(trackKey)
+        SELECT 'local:' || id FROM tracks WHERE played>0 ORDER BY played,rowid;
+      CREATE TRIGGER IF NOT EXISTS forget_local_play AFTER DELETE ON tracks
+        BEGIN DELETE FROM recent_plays WHERE trackKey='local:' || OLD.id; END;
+      CREATE TRIGGER IF NOT EXISTS forget_cached_play AFTER DELETE ON cached_tracks
+        BEGIN DELETE FROM recent_plays WHERE trackKey=OLD.source || ':' || OLD.id; END;
+    ''');
     _db.execute('''CREATE TABLE IF NOT EXISTS online_tracks(
       source TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL,
       artist TEXT NOT NULL, album TEXT, durationMs INTEGER,
@@ -83,22 +94,24 @@ class Library extends ChangeNotifier {
   late List<Track> _tracks;
   late Map<String, Track> _byKey;
   late OfflineResume _resume;
-  Track? _recent;
+  late List<Track> _recentTracks;
   bool _importing = false;
   final _downloads = <String, Future<void>>{};
   bool downloading(Track track) => _downloads.containsKey(track.key);
   final importProgress = ValueNotifier<double>(0);
 
   List<Track> get tracks => _tracks;
-  Track? get recent => _recent;
+  Track? get recent => _recentTracks.firstOrNull;
+  List<Track> get recentTracks => _recentTracks;
   PlaybackBookmark? get bookmark => _resume.read();
 
   void savePlayback(
     List<Track> queue,
     int index,
     Duration position,
-    RepeatMode repeat,
-  ) => _resume.save(queue, index, position, repeat);
+    RepeatMode repeat, {
+    ShuffleSnapshot? shuffle,
+  }) => _resume.save(queue, index, position, repeat, shuffle: shuffle);
 
   void clearPlayback() {
     _resume.clear();
@@ -132,40 +145,59 @@ class Library extends ChangeNotifier {
         (gateway.isNotEmpty ? ServiceKind.meting : null);
   }
 
-  ServiceProfile? profileFor(ServiceKind kind) {
+  ServiceProfile? profileFor(ServiceKind kind) => profilesFor(kind).firstOrNull;
+
+  List<ServiceProfile> get savedProfiles => [
+    for (final kind in ServiceKind.values) ...profilesFor(kind),
+  ];
+
+  List<ServiceProfile> profilesFor(ServiceKind kind) {
+    if (kind == ServiceKind.local) return [];
     final stored = _setting('service.${kind.name}');
     try {
-      if (stored == null) {
-        // Previous versions kept the JSON gateway as a plain address.
-        return kind == ServiceKind.meting && gateway.isNotEmpty
-            ? ServiceProfile(kind, gateway, compatible: true)
-            : null;
-      }
-      final data = jsonDecode(stored);
-      if (data is! Map || data['address'] is! String) return null;
-      return ServiceProfile(
-        kind,
-        data['address'] as String,
-        source: sourceFromName(data['source']),
-        compatible: data['compatible'] == true,
-      );
+      // Older versions saved a single profile or a bare JSON gateway.
+      final data = stored == null
+          ? kind == ServiceKind.meting && gateway.isNotEmpty
+                ? {'address': gateway, 'compatible': true}
+                : null
+          : jsonDecode(stored);
+      return [
+        for (final item in data is List ? data : [data])
+          ?ServiceProfile.fromJson(kind, item),
+      ];
     } on FormatException {
-      return null;
-    } on MusicError {
-      return null;
+      return [];
     }
   }
+
+  void _saveProfiles(ServiceKind kind, List<ServiceProfile> profiles) {
+    if (profiles.isEmpty) return forgetService(kind);
+    _db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', [
+      'service.${kind.name}',
+      jsonEncode(profiles),
+    ]);
+  }
+
+  void forgetProfile(ServiceProfile profile) => _saveProfiles(profile.kind, [
+    for (final p in profilesFor(profile.kind))
+      if (p.key != profile.key) p,
+  ]);
+
+  void renameProfile(ServiceProfile profile, String name) =>
+      _saveProfiles(profile.kind, [
+        for (final p in profilesFor(profile.kind))
+          p.key == profile.key ? p.copyWith(name: name) : p,
+      ]);
 
   void rememberService(ServiceProfile profile) {
     final kind = profile.kind;
     if (kind != ServiceKind.local) {
-      _db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', [
-        'service.${kind.name}',
-        jsonEncode({
-          'address': profile.address,
-          'source': profile.source.name,
-          'compatible': profile.compatible,
-        }),
+      final profiles = profilesFor(kind);
+      final previous = profiles.where((p) => p.key == profile.key).firstOrNull;
+      _saveProfiles(kind, [
+        profile.name.isEmpty ? profile.copyWith(name: previous?.name) : profile,
+        for (final p in profiles)
+          if (p.key != profile.key) p,
       ]);
     }
     _db.execute("INSERT OR REPLACE INTO settings VALUES('lastService',?)", [
@@ -185,8 +217,6 @@ class Library extends ChangeNotifier {
 
   void _reload() {
     _favorites.clear();
-    _recent = null;
-    var last = 0;
     final local = _db
         .select('''SELECT t.*, n.trackNumber, n.discNumber
           FROM tracks t LEFT JOIN track_numbers n ON n.id=t.id AND n.source='local'
@@ -200,11 +230,6 @@ class Library extends ChangeNotifier {
             path: file.path,
           );
           if (row['favorite'] == 1) _favorites.add(track.key);
-          final played = row['played'] as int;
-          if (played > last) {
-            last = played;
-            _recent = track;
-          }
           return track;
         });
     final cached = _db
@@ -222,6 +247,12 @@ class Library extends ChangeNotifier {
         .whereType<Track>();
     _tracks = List.unmodifiable([...local.whereType<Track>(), ...cached]);
     _byKey = {for (final track in _tracks) track.key: track};
+    _recentTracks = List.unmodifiable(
+      _db
+          .select('SELECT trackKey FROM recent_plays ORDER BY position DESC')
+          .map((row) => _byKey[row['trackKey']])
+          .whereType<Track>(),
+    );
     _resume = OfflineResume(_db, _byKey);
   }
 
@@ -276,12 +307,25 @@ class Library extends ChangeNotifier {
   }
 
   void markPlayed(Track track) {
-    if (track.source != MusicSource.local || _recent?.key == track.key) return;
-    _db.execute('UPDATE tracks SET played=? WHERE id=?', [
-      DateTime.now().millisecondsSinceEpoch,
-      track.id,
+    final copy = _byKey[track.key];
+    if (copy == null || recent?.key == copy.key) return;
+    _db.execute('INSERT OR REPLACE INTO recent_plays(trackKey) VALUES(?)', [
+      copy.key,
     ]);
-    _recent = track;
+    // The previous list may still be in use as the playback queue.
+    _recentTracks = List.unmodifiable([
+      copy,
+      ..._recentTracks.where((song) => song != copy),
+    ]);
+    notifyListeners();
+  }
+
+  void clearRecentTracks() {
+    // Clear legacy timestamps only on explicit request, before deleting the
+    // new index, so they will not repopulate it on the next launch.
+    _db.execute('''UPDATE tracks SET played=0 WHERE played>0;
+      DELETE FROM recent_plays''');
+    _recentTracks = const [];
     notifyListeners();
   }
 

@@ -62,18 +62,20 @@ class SongRow extends StatelessWidget {
     required this.song,
     required this.selected,
     required this.onTap,
+    this.leading,
     this.trailing,
     this.gateway,
   });
   final Track song;
   final bool selected;
   final VoidCallback onTap;
+  final Widget? leading;
   final Widget? trailing;
   final Gateway? gateway;
   @override
   Widget build(BuildContext context) => ListTile(
     contentPadding: const EdgeInsets.symmetric(vertical: 3),
-    leading: Cover(song, gateway: gateway),
+    leading: leading ?? Cover(song, gateway: gateway),
     onTap: onTap,
     selected: selected,
     selectedTileColor: context.colors.primaryContainer.withValues(alpha: .5),
@@ -104,12 +106,14 @@ class Songs extends StatelessWidget {
     this.library,
     this.gateway,
     this.playlistId,
+    this.onPlay,
   });
   final List<Track> songs;
   final Player player;
   final Library? library;
   final Gateway? gateway;
   final int? playlistId;
+  final ValueChanged<int>? onPlay;
 
   int _playingOccurrence() {
     final current = player.current;
@@ -148,7 +152,14 @@ class Songs extends StatelessWidget {
           song: song,
           gateway: gateway,
           selected: player.current?.key == song.key && playing == i,
-          onTap: () => player.start(songs, i),
+          onTap: () {
+            final play = onPlay;
+            if (play != null) {
+              play(i);
+            } else {
+              player.start(songs, i);
+            }
+          },
           trailing: db == null
               ? null
               : Row(
@@ -273,6 +284,14 @@ class SongMenu extends StatelessWidget {
   Future<void> _select(BuildContext context, String value) async {
     try {
       switch (value) {
+        case 'next' || 'enqueue':
+          final queue = player as QueuePlayer;
+          final next = value == 'next';
+          final wasEmpty = queue.tracks.isEmpty;
+          await queue.enqueue(song, next: next);
+          if (context.mounted && !wasEmpty) {
+            notice(context, next ? '已设为下一首' : '已添加到队列');
+          }
         case 'add':
           await _add(context);
         case 'download':
@@ -305,6 +324,11 @@ class SongMenu extends StatelessWidget {
       enabled: !library.importing && !library.downloading(song),
       onSelected: (value) => _select(context, value),
       itemBuilder: (_) => [
+        if (player is QueuePlayer) ...[
+          const PopupMenuItem(value: 'next', child: Text('下一首播放')),
+          const PopupMenuItem(value: 'enqueue', child: Text('添加到队列')),
+          const PopupMenuDivider(),
+        ],
         PopupMenuItem(value: 'add', child: Text(_addLabel)),
         if (song.source != MusicSource.local &&
             !cached &&

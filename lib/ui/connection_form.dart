@@ -10,9 +10,15 @@ import 'style.dart';
 const _defaultMeting = String.fromEnvironment('OPENM_DEFAULT_METING_URL');
 
 class ConnectionForm extends StatefulWidget {
-  const ConnectionForm({super.key, required this.kind, required this.services});
+  const ConnectionForm({
+    super.key,
+    required this.kind,
+    required this.services,
+    this.selected,
+  });
   final ServiceKind kind;
   final ClientConnections services;
+  final ServiceProfile? selected;
 
   @override
   State<ConnectionForm> createState() => _ConnectionFormState();
@@ -26,7 +32,10 @@ class _ConnectionFormState extends State<ConnectionForm> {
   final _feedback = GlobalKey();
   MusicSource _source = MusicSource.kugou;
   bool _compatible = false;
-  bool _remembered = false;
+  ServiceProfile? _saved;
+  bool _remember = false;
+  bool _restored = false;
+  bool _saving = false;
   bool _visible = false;
   bool _busy = false;
   String? _error;
@@ -48,7 +57,7 @@ class _ConnectionFormState extends State<ConnectionForm> {
 
   String get _help => switch (widget.kind) {
     ServiceKind.meting =>
-      '用${_source.label}试搜「音乐」。${_compatible ? '请填写完整的接口地址。' : '公开接口可不填 API Token。令牌仅用于本次连接，请勿填写管理密钥。'}',
+      '用${_source.label}试搜「音乐」。${_compatible ? '请填写完整的接口地址。' : '公开接口可不填 API Token。请勿填写管理密钥。'}',
     ServiceKind.webdav => '填写可读取的 HTTPS 音乐目录。匿名访问时，用户名和密码同时留空。',
     ServiceKind.audioStation =>
       '填写群晖 DSM 的 HTTPS 地址和有 Audio Station 权限的账号。启用两步验证时请填写动态验证码。',
@@ -56,18 +65,27 @@ class _ConnectionFormState extends State<ConnectionForm> {
       '填写 Plex Media Server 的 HTTPS 地址和 X-Plex-Token。不要填写 plex.tv 网页地址或登录密码。',
     ServiceKind.emby ||
     ServiceKind.jellyfin => '填写服务器的 HTTPS 根地址或反向代理子路径，不要附加 /web。无密码账号可留空密码。',
-    _ => '填写服务器的 HTTPS 地址和音乐账户。用户名和密码仅用于本次连接。',
+    _ => '填写服务器的 HTTPS 地址和音乐账户。默认不保存登录信息。',
   };
 
   @override
   void initState() {
     super.initState();
-    final saved = widget.services.library.profileFor(widget.kind);
-    _remembered = saved != null;
+    final selected = widget.selected;
+    final saved = _saved =
+        (selected?.kind == widget.kind ? selected : null) ??
+        widget.services.library.profileFor(widget.kind);
     _address.text = saved?.address ?? (_meting ? _defaultMeting : '');
     if (saved != null && _meting) {
       _source = saved.source;
       _compatible = saved.compatible;
+    }
+    // A protocol tile is not permission to unlock the most recent account.
+    if (saved != null &&
+        saved == selected &&
+        saved.rememberLogin &&
+        widget.services.logins.available) {
+      _restore(saved);
     }
   }
 
@@ -81,11 +99,17 @@ class _ConnectionFormState extends State<ConnectionForm> {
     super.dispose();
   }
 
-  void _reset({bool clearSecret = false}) {
+  void _reset({bool clearSecret = false, bool accountChanged = false}) {
     _cancel?.call();
     _cancel = null;
     setState(() {
       if (clearSecret) {
+        _saved = null;
+        _user.clear();
+      }
+      if (clearSecret || accountChanged) {
+        if (clearSecret || _restored) _remember = false;
+        _restored = false;
         _secret.clear();
         _otp.clear();
         _visible = false;
@@ -95,31 +119,81 @@ class _ConnectionFormState extends State<ConnectionForm> {
     });
   }
 
-  void _forget() {
-    widget.services.library.forgetService(widget.kind);
+  void _clearForm() {
     _address.clear();
-    _user.clear();
-    _remembered = false;
     _compatible = false;
     _source = MusicSource.kugou;
     _reset(clearSecret: true);
   }
 
+  Future<void> _forget() async {
+    final saved = _saved;
+    if (saved == null || _busy) return;
+    setState(() => _busy = _saving = true);
+    try {
+      await widget.services.forget(saved);
+      if (mounted) _clearForm();
+    } on MusicError catch (e) {
+      _error = e.message;
+    } finally {
+      if (mounted) setState(() => _busy = _saving = false);
+    }
+  }
+
+  Future<void> _restore(ServiceProfile saved) async {
+    if (_busy || saved != _saved || !saved.rememberLogin) return;
+    _reset();
+    setState(() => _busy = true);
+    try {
+      final login = await widget.services.logins.read(saved);
+      if (!mounted ||
+          _saved != saved ||
+          _address.text != saved.address ||
+          _compatible != saved.compatible ||
+          widget.kind != saved.kind) {
+        return;
+      }
+      _user.text = login.username;
+      _secret.text = login.secret;
+      _visible = false;
+      _remember = _restored = true;
+    } catch (_) {
+      _error = '无法读取已存登录，请手动填写';
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _finish(MusicConnection result) async {
+    setState(() => _saving = true);
+    try {
+      final profile = await widget.services.saveLogin(
+        result.profile,
+        remember: _remember,
+        login: (username: _user.text, secret: _secret.text),
+        forgetPrevious: _restored && _saved?.key == result.profile.key,
+      );
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      _cancel = null; // Ownership passes to ServiceHome.
+      Navigator.pop(context, (profile: profile, gateway: result.gateway));
+    } finally {
+      _saving = false;
+    }
+  }
+
   Future<void> _connect({bool testOnly = false}) async {
     if (_busy) return;
     FocusManager.instance.primaryFocus?.unfocus();
-    if (_tested != null && !testOnly) {
-      _cancel = null; // Ownership passes to ServiceHome.
-      Navigator.pop(context, _tested);
-      return;
+    final tested = testOnly ? null : _tested;
+    if (tested == null) {
+      _cancel?.call();
+      _cancel = null;
     }
-    _cancel?.call();
-    _cancel = null;
     setState(() {
       _busy = true;
       _visible = false;
       _error = null;
-      _tested = null;
+      _tested = tested;
     });
     try {
       final profile = ServiceProfile(
@@ -128,20 +202,21 @@ class _ConnectionFormState extends State<ConnectionForm> {
         source: _source,
         compatible: _compatible,
       );
-      final result = await widget.services.probe(
-        profile,
-        username: _user.text,
-        secret: _secret.text,
-        otp: _otp.text,
-        onStart: (cancel) => _cancel = cancel,
-      );
+      final result =
+          tested ??
+          await widget.services.probe(
+            profile,
+            username: _user.text,
+            secret: _secret.text,
+            otp: _otp.text,
+            onStart: (cancel) => _cancel = cancel,
+          );
       if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      _tested = result;
       if (!testOnly) {
-        _cancel = null;
-        Navigator.pop(context, result);
+        await _finish(result);
         return;
       }
-      _tested = result;
     } on MusicError catch (e) {
       _error = e.message;
     } catch (_) {
@@ -161,97 +236,118 @@ class _ConnectionFormState extends State<ConnectionForm> {
     final dark = colors.brightness == Brightness.dark;
     // Keep the same geometry when the keyboard resizes the scaffold body.
     final compact = MediaQuery.sizeOf(context).height < 600;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: dark
-              ? [
-                  const Color(0xff102f4c),
-                  colors.surface,
-                  const Color(0xff0c1b32),
-                ]
-              : [
-                  const Color(0xffd9f1ff),
-                  colors.surface,
-                  const Color(0xfffafcff),
-                ],
-          stops: const [0, .58, 1],
+    return PopScope(
+      canPop: !_saving,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: dark
+                ? [
+                    const Color(0xff102f4c),
+                    colors.surface,
+                    const Color(0xff0c1b32),
+                  ]
+                : [
+                    const Color(0xffd9f1ff),
+                    colors.surface,
+                    const Color(0xfffafcff),
+                  ],
+            stops: const [0, .58, 1],
+          ),
         ),
-      ),
-      child: Scaffold(
-        backgroundColor: Colors.transparent,
-        appBar: AppBar(
+        child: Scaffold(
           backgroundColor: Colors.transparent,
-          scrolledUnderElevation: 0,
-          leading: Padding(
-            padding: const EdgeInsets.only(left: 8),
-            child: Center(
-              child: BackButton(
-                style: IconButton.styleFrom(
-                  backgroundColor: colors.surfaceContainerLowest,
-                  foregroundColor: colors.onSurface,
+          appBar: AppBar(
+            backgroundColor: Colors.transparent,
+            scrolledUnderElevation: 0,
+            leading: Padding(
+              padding: const EdgeInsets.only(left: 8),
+              child: Center(
+                child: BackButton(
+                  style: IconButton.styleFrom(
+                    backgroundColor: colors.surfaceContainerLowest,
+                    foregroundColor: colors.onSurface,
+                  ),
                 ),
               ),
             ),
-          ),
-          actions: [
-            if (_remembered)
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: TextButton(
-                  onPressed: _busy ? null : _forget,
-                  child: const Text('忘记地址'),
+            actions: [
+              if (_saved != null) ...[
+                IconButton(
+                  tooltip: '新增服务器',
+                  onPressed: _busy ? null : _clearForm,
+                  icon: const Icon(Icons.add_rounded),
                 ),
-              ),
-          ],
-        ),
-        body: SafeArea(
-          top: false,
-          child: LayoutBuilder(
-            builder: (context, bounds) => SingleChildScrollView(
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(minHeight: bounds.maxHeight),
-                child: Align(
-                  alignment: const Alignment(0, -.32),
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      20,
-                      compact ? 10 : 16,
-                      20,
-                      compact ? 16 : 32,
-                    ),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 468),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _heading(context, compact: compact),
-                          SizedBox(height: compact ? 10 : 16),
-                          Text(
-                            _help,
-                            style: context.type.bodyMedium?.copyWith(
-                              color: colors.onSurfaceVariant,
-                              height: 1.5,
-                            ),
-                          ),
-                          SizedBox(height: compact ? 14 : 22),
-                          _fields(context, compact: compact),
-                          if (_busy)
-                            const Padding(
-                              padding: EdgeInsets.only(top: 16),
-                              child: LinearProgressIndicator(
-                                semanticsLabel: '正在连接',
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: TextButton(
+                    onPressed: _busy ? null : _forget,
+                    child: const Text('忘记地址'),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          body: SafeArea(
+            top: false,
+            child: LayoutBuilder(
+              builder: (context, bounds) => SingleChildScrollView(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: bounds.maxHeight),
+                  child: Align(
+                    alignment: const Alignment(0, -.32),
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        20,
+                        compact ? 10 : 16,
+                        20,
+                        compact ? 16 : 32,
+                      ),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 468),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _heading(context, compact: compact),
+                            if (_saved?.name.isNotEmpty == true)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 12),
+                                child: Text(
+                                  _saved!.name,
+                                  style: context.type.titleMedium,
+                                ),
                               ),
-                            )
-                          else if (_error != null || _tested != null)
-                            _status(context),
-                          SizedBox(height: compact ? 14 : 22),
-                          _actions(context),
-                        ],
+                            SizedBox(height: compact ? 10 : 16),
+                            Text(
+                              _help,
+                              style: context.type.bodyMedium?.copyWith(
+                                color: colors.onSurfaceVariant,
+                                height: 1.5,
+                              ),
+                            ),
+                            SizedBox(height: compact ? 14 : 22),
+                            _fields(context, compact: compact),
+                            if (_busy)
+                              const Padding(
+                                padding: EdgeInsets.only(top: 16),
+                                child: LinearProgressIndicator(
+                                  semanticsLabel: '正在连接',
+                                ),
+                              )
+                            else if (_error != null || _tested != null)
+                              _status(context),
+                            SizedBox(height: compact ? 14 : 22),
+                            _actions(context),
+                            if (!_compatible &&
+                                widget.services.logins.available)
+                              _loginOptions(),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -263,6 +359,30 @@ class _ConnectionFormState extends State<ConnectionForm> {
       ),
     );
   }
+
+  Widget _loginOptions() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (_saved?.rememberLogin == true && !_restored)
+        TextButton.icon(
+          onPressed: _busy ? null : () => _restore(_saved!),
+          icon: const Icon(Icons.key_rounded),
+          label: const Text('填入已存登录'),
+        ),
+      CheckboxListTile(
+        controlAffinity: ListTileControlAffinity.leading,
+        contentPadding: EdgeInsets.zero,
+        value: _remember,
+        onChanged: _busy
+            ? null
+            : (checked) => setState(() => _remember = checked == true),
+        title: const Text('记住登录'),
+        subtitle: Text(
+          _restored && !_remember ? '进入后删除此服务器的已存登录。' : '进入后仅在本机安全保存，不含动态验证码。',
+        ),
+      ),
+    ],
+  );
 
   Widget _heading(BuildContext context, {required bool compact}) {
     final colors = context.colors;
@@ -422,7 +542,7 @@ class _ConnectionFormState extends State<ConnectionForm> {
               TextField(
                 controller: _user,
                 enabled: !_busy,
-                onChanged: (_) => _reset(),
+                onChanged: (_) => _reset(accountChanged: true),
                 autocorrect: false,
                 enableSuggestions: false,
                 textInputAction: TextInputAction.next,

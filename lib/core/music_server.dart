@@ -100,7 +100,9 @@ class ServerHttp {
     } on MusicError {
       rethrow;
     } on TimeoutException {
-      throw const MusicError('连接音乐服务超时，请重试');
+      throw const MusicError('连接音乐服务超时，请重试', retryable: true);
+    } on SocketException {
+      throw const MusicError('无法连接音乐服务，请检查网络和地址', retryable: true);
     } on HandshakeException {
       throw const MusicError('无法验证音乐服务的 HTTPS 证书');
     } on Exception {
@@ -126,7 +128,7 @@ class ServerHttp {
         429 => '请求过于频繁，请稍后重试',
         >= 300 && < 400 => '服务要求跳转，请直接填写最终的 HTTPS 地址',
         _ => '音乐服务请求失败（HTTP $status）',
-      });
+      }, retryable: const {500, 502, 503, 504}.contains(status));
     }
     final bytes = BytesBuilder(copy: false);
     if ((response.contentLength ?? 0) > limit) throw const MusicError('服务响应过大');

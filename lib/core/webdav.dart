@@ -280,6 +280,7 @@ Track _track(String id, String stem, String album, {String? art, String? lrc}) {
   return Track(
     source: MusicSource.webdav,
     id: id,
+    fileFormat: _ext(id),
     title: split > 0 ? stem.substring(split + 3).trim() : stem,
     artist: split > 0 ? stem.substring(0, split).trim() : '未知歌手',
     album: album,

@@ -18,6 +18,7 @@ class MainFlutterWindow: NSWindow {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    registerServerLogins(flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()
     title = "听澜"

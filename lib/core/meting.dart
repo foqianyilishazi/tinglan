@@ -151,11 +151,11 @@ final class MetingClient {
           : '请求已携带 API Token，请核对令牌是否有效，以及服务是否允许仅用 Token 访问。';
       throw MusicError('Meting 拒绝访问$status。$hint');
     } on TimeoutException {
-      throw const MusicError('Meting 连接超时，请重试');
+      throw const MusicError('Meting 连接超时，请重试', retryable: true);
     } on FormatException {
       throw _formatError;
     } on http.ClientException {
-      throw const MusicError('无法连接 Meting，请检查地址和网络');
+      throw const MusicError('无法连接 Meting，请检查地址和网络', retryable: true);
     } on IOException {
       throw const MusicError('连接失败，请检查网络和证书');
     } finally {
@@ -185,7 +185,7 @@ Future<Object?> _fetch(
       422 => '请在官方平台完成音源账号验证',
       429 => '请求过于频繁，请稍后重试',
       _ => 'Meting 请求失败（$status）',
-    });
+    }, retryable: const {500, 502, 503, 504}.contains(status));
   }
   final body = BytesBuilder(copy: false);
   if ((response.contentLength ?? 0) > _maxBytes) throw _formatError;
@@ -201,7 +201,7 @@ Future<Object?> _fetch(
     } on FormatException {
       // A reverse proxy may return HTML. Never display a raw error body.
     }
-    if (status == 503) throw const MusicError('音源暂不可用，请稍后重试');
+    if (status == 503) throw const MusicError('音源暂不可用，请稍后重试', retryable: true);
     throw _AccessDenied(status);
   }
   final mime = response.headers['content-type']
