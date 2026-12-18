@@ -13,7 +13,11 @@ import 'subsonic.dart';
 import 'track.dart';
 import 'webdav.dart';
 
-typedef MusicConnection = ({ServiceProfile profile, Gateway gateway});
+typedef MusicConnection = ({
+  ServiceProfile profile,
+  Gateway gateway,
+  StartupAccess startup,
+});
 
 /// Playback is process-wide. Only the explicitly selected session can resolve
 /// a queue item; probing another address never changes the active resolver.
@@ -145,7 +149,17 @@ class ClientConnections {
         // A health page can answer 200 even if music requests are denied.
         await gateway.search(profile.source, '音乐');
       }
-      return (profile: profile, gateway: gateway);
+      // An older saved login for this URL may belong to a different user.
+      // Only the form that actually saved this login may promote it to saved.
+      final anonymous =
+          username.isEmpty &&
+          secret.isEmpty &&
+          StartupAccess.direct.supports(profile);
+      return (
+        profile: profile,
+        gateway: gateway,
+        startup: anonymous ? StartupAccess.direct : StartupAccess.prompt,
+      );
     } catch (_) {
       gateway.close();
       rethrow;
@@ -153,7 +167,14 @@ class ClientConnections {
   }
 
   void enter(MusicConnection connection) {
-    library.rememberService(connection.profile);
+    try {
+      library.rememberService(connection.profile, startup: connection.startup);
+    } catch (_) {
+      if (!identical(_current?.gateway, connection.gateway)) {
+        connection.gateway.close();
+      }
+      rethrow;
+    }
     if (!identical(_current?.gateway, connection.gateway)) leave();
     _current = connection;
   }

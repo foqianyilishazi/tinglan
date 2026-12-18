@@ -8,10 +8,11 @@ import 'connection_form.dart';
 import 'saved_servers.dart';
 import 'service_picker.dart';
 import 'shell.dart';
+import 'style.dart';
 import 'tracks.dart' show notice;
 
-/// Always start with an explicit choice, including after an upgrade. Merely
-/// displaying a remembered service must not send a request to that host.
+/// Resume at most once per cold start. Returning to the picker is an explicit
+/// disconnect, not another opportunity to connect.
 class ServiceHome extends StatefulWidget {
   const ServiceHome({
     super.key,
@@ -30,6 +31,109 @@ class ServiceHome extends StatefulWidget {
 
 class _ServiceHomeState extends State<ServiceHome> {
   bool _changing = false;
+  StartupTarget? _opening;
+  VoidCallback? _cancelProbe;
+
+  @override
+  void initState() {
+    super.initState();
+    final services = widget.services;
+    if (services.current != null) return;
+    final target = _opening = services.library.startupTarget;
+    if (target != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _opening != null) _resume(target);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _cancelProbe?.call();
+    super.dispose();
+  }
+
+  void _chooseAnother() {
+    if (_opening == null) return;
+    _cancelProbe?.call();
+    _cancelProbe = null;
+    setState(() => _opening = null);
+    _clearStartup();
+  }
+
+  void _clearStartup() {
+    try {
+      widget.services.library.clearStartupTarget();
+    } catch (_) {
+      notice(context, '未能保存启动偏好，请检查本机存储空间');
+    }
+  }
+
+  Future<void> _resume(StartupTarget target) async {
+    final services = widget.services;
+    final profile = target.profile;
+    final access = target.access;
+    if (access == StartupAccess.prompt || access == StartupAccess.otp) {
+      return _pick(
+        profile.kind,
+        profile,
+        access == StartupAccess.otp
+            ? '请填写本次动态验证码，然后连接。'
+            : '上次登录未保存。填写登录信息后即可连接。',
+      );
+    }
+
+    // The system credential prompt and the network are both cancellable from
+    // the UI. Never use a late result to replace a manually selected service.
+    bool cancelled() => _opening == null || services.current != null;
+    const limit = Duration(seconds: 12);
+    var message = '无法读取已存登录，请解锁设备后重试或手动填写。';
+    try {
+      var login = (username: '', secret: '');
+      if (access == StartupAccess.saved) {
+        if (!services.logins.available) throw const MusicError('请重新填写登录信息。');
+        login = await services.logins.read(profile).timeout(limit);
+        if (!mounted || cancelled()) return;
+        if (login.username.isEmpty && login.secret.isEmpty) {
+          throw const MusicError('未找到有效登录，请手动填写。');
+        }
+      }
+      message = '暂时无法连接上次的服务，请检查网络或登录信息。';
+      final result = await services
+          .probe(
+            profile,
+            username: login.username,
+            secret: login.secret,
+            onStart: (cancel) => _cancelProbe = cancel,
+          )
+          .timeout(limit);
+      if (!mounted || cancelled()) {
+        result.gateway.close();
+        return;
+      }
+      _cancelProbe = null;
+      services.enter((
+        profile: profile,
+        gateway: result.gateway,
+        startup: access,
+      ));
+      setState(() => _opening = null);
+      return;
+    } on MusicError catch (e) {
+      message = e.message;
+    } catch (_) {
+      // Do not surface platform errors or signed request URLs.
+    }
+    if (!mounted || cancelled()) return;
+    _cancelProbe?.call();
+    _cancelProbe = null;
+    if (profile.kind == ServiceKind.local) {
+      _chooseAnother();
+      notice(context, '暂时无法打开本地音乐，请检查本机存储空间');
+      return;
+    }
+    await _pick(profile.kind, profile, message);
+  }
 
   Future<void> _saved() async {
     if (_changing) return;
@@ -44,34 +148,52 @@ class _ServiceHomeState extends State<ServiceHome> {
     if (selected != null) await _pick(selected.kind, selected);
   }
 
-  Future<void> _pick(ServiceKind kind, [ServiceProfile? selected]) async {
+  Future<void> _pick(
+    ServiceKind kind, [
+    ServiceProfile? selected,
+    String? startupHint,
+  ]) async {
     if (_changing) return;
     _changing = true;
     final services = widget.services;
     final navigator = Navigator.of(context);
+    final opening = _opening;
+    Widget form(BuildContext context) => ConnectionForm(
+      kind: kind,
+      services: services,
+      selected: selected,
+      fillLogin: opening == null || opening.access == StartupAccess.otp,
+      startupHint: startupHint,
+    );
     try {
       final connection = kind == ServiceKind.local
           ? await services.probe(ServiceProfile.local)
           : await navigator.push<MusicConnection>(
-              MaterialPageRoute(
-                builder: (_) => ConnectionForm(
-                  kind: kind,
-                  services: services,
-                  selected: selected,
-                ),
-              ),
+              opening == null
+                  ? MaterialPageRoute(builder: form)
+                  : PageRouteBuilder(
+                      transitionDuration: Duration.zero,
+                      reverseTransitionDuration: Duration.zero,
+                      pageBuilder: (context, _, _) => form(context),
+                    ),
             );
-      if (!mounted) return;
+      if (!mounted) {
+        connection?.gateway.close();
+        return;
+      }
       // The user can also forget a profile and return without connecting.
-      setState(() {
-        if (connection != null) services.enter(connection);
-      });
+      if (connection != null) {
+        services.enter(connection);
+      } else if (opening != null) {
+        _clearStartup();
+      }
     } on MusicError catch (e) {
       if (mounted) notice(context, e.message);
     } catch (_) {
       if (mounted) notice(context, '无法打开音乐服务，请检查本机存储空间');
     } finally {
       _changing = false;
+      if (mounted) setState(() => _opening = null);
     }
   }
 
@@ -81,7 +203,10 @@ class _ServiceHomeState extends State<ServiceHome> {
     FocusManager.instance.primaryFocus?.unfocus();
     try {
       await widget.onLeave();
-      if (mounted) setState(widget.services.leave);
+      if (mounted) {
+        setState(widget.services.leave);
+        _clearStartup();
+      }
     } catch (_) {
       if (mounted) notice(context, '未能停止播放，请重试');
     } finally {
@@ -96,6 +221,7 @@ class _ServiceHomeState extends State<ServiceHome> {
       scrollable: true,
       content: const Text(
         '选择本地音乐不需要联网。测试或连接在线服务时，听澜会向你选择的地址发送请求。播放、封面和下载也可能访问服务返回的媒体地址。\n\n'
+        '默认启动时打开上次的服务。已记住登录或无需登录的服务会自动连接，可在「我的」关闭。不会自动播放。\n\n'
         '本机会记住已连接的服务、名称、地址、接口类型和默认音源。默认不保存登录凭据。仅在勾选记住登录时，账号、密码或令牌才会在本机安全保存，不保存动态验证码。忘记服务器会一并删除已存登录。\n\n'
         '主动同步后，本机会按服务器和账号保存曲库索引。忘记服务器会清除对应索引。收藏和修改服务器歌单会同步到该账号。\n\n'
         '切换服务会停止播放。已导入、已缓存的歌曲和播放记录仍保留在本机，可在不同服务间共用。',
@@ -114,6 +240,46 @@ class _ServiceHomeState extends State<ServiceHome> {
     final services = widget.services;
     final current = services.current;
     if (current == null) {
+      if (_opening case final target?) {
+        final profile = target.profile;
+        return PopScope(
+          canPop: false,
+          onPopInvokedWithResult: (popped, _) {
+            if (!popped) _chooseAnother();
+          },
+          child: Scaffold(
+            body: SafeArea(
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const BrandMark(size: 72),
+                      const SizedBox(height: 24),
+                      Text(
+                        '正在打开 ${profile.title}',
+                        textAlign: TextAlign.center,
+                        style: context.type.titleLarge,
+                      ),
+                      const SizedBox(height: 20),
+                      const SizedBox(
+                        width: 156,
+                        child: LinearProgressIndicator(),
+                      ),
+                      const SizedBox(height: 24),
+                      TextButton(
+                        onPressed: _chooseAnother,
+                        child: const Text('选择其他服务'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
       return ServicePicker(
         onPick: _pick,
         saved: services.library.lastService,

@@ -218,6 +218,7 @@ void main() {
     await launchForm(tester, nas: true);
     await tap(tester, find.text('连接'));
     expect(calls, ['write']);
+    expect(db.startupTarget?.access, StartupAccess.otp);
     expect(jsonDecode(store.values.single), {
       'key': db.profileFor(ServiceKind.audioStation)?.key,
       'username': 'test-user',

@@ -136,16 +136,68 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
-  String? _setting(String name) =>
-      _db.select('SELECT value FROM settings WHERE name=?', [
-            name,
-          ]).firstOrNull?['value']
-          as String?;
+  String? _setting(String name) {
+    final row = _db.select('SELECT value FROM settings WHERE name=?', [
+      name,
+    ]).firstOrNull;
+    if (row == null) return null;
+    // Invalid values must not be mistaken for a missing legacy setting.
+    final value = row['value'];
+    return value is String ? value : '';
+  }
 
   ServiceKind? get lastService {
     final name = _setting('lastService');
     return ServiceKind.values.where((s) => s.name == name).firstOrNull ??
         (gateway.isNotEmpty ? ServiceKind.meting : null);
+  }
+
+  bool get resumeLastService => switch (_setting('resumeLastService')) {
+    null || '1' => true,
+    _ => false,
+  };
+
+  set resumeLastService(bool value) {
+    _db.execute(
+      "INSERT OR REPLACE INTO settings VALUES('resumeLastService',?)",
+      [value ? '1' : '0'],
+    );
+    notifyListeners();
+  }
+
+  /// Never infer online login permission from the most recent service kind.
+  /// Only enum names and a profile digest are stored, not the login itself.
+  StartupTarget? get startupTarget {
+    if (!resumeLastService) return null;
+    final last = _setting('lastService');
+    final kind = ServiceKind.values.where((s) => s.name == last).firstOrNull;
+    if (kind == null) return null;
+    final raw = _setting('startupTarget');
+    if (raw == null && kind == ServiceKind.local) {
+      return (profile: ServiceProfile.local, access: StartupAccess.direct);
+    }
+    if (raw?.split(':') case [final name, final key, final mode]) {
+      if (name != kind.name) return null;
+      final access = StartupAccess.values
+          .where((a) => a.name == mode)
+          .firstOrNull;
+      final profile = kind == ServiceKind.local
+          ? ServiceProfile.local
+          : profilesFor(kind).where((p) => p.key == key).singleOrNull;
+      if (profile != null &&
+          profile.key == key &&
+          access != null &&
+          access.supports(profile)) {
+        return (profile: profile, access: access);
+      }
+    }
+    return null;
+  }
+
+  // An explicit return to the picker must override even the legacy local
+  // shortcut. Preserve lastService so "上次使用" can still be displayed.
+  void clearStartupTarget() {
+    _db.execute("INSERT OR REPLACE INTO settings VALUES('startupTarget','')");
   }
 
   ServiceProfile? profileFor(ServiceKind kind) => profilesFor(kind).firstOrNull;
@@ -185,7 +237,13 @@ class Library extends ChangeNotifier {
     final remaining = profilesFor(
       profile.kind,
     ).where((p) => p.key != profile.key).toList();
-    if (remaining.isNotEmpty) serverIndex.clear(profile.key);
+    if (remaining.isNotEmpty) {
+      final prefix = '${profile.kind.name}:${profile.key}:';
+      if (_setting('startupTarget')?.startsWith(prefix) == true) {
+        clearStartupTarget();
+      }
+      serverIndex.clear(profile.key);
+    }
     _saveProfiles(profile.kind, remaining);
   }
 
@@ -195,23 +253,39 @@ class Library extends ChangeNotifier {
           p.key == profile.key ? p.copyWith(name: name) : p,
       ]);
 
-  void rememberService(ServiceProfile profile) {
+  void rememberService(ServiceProfile profile, {StartupAccess? startup}) {
     final kind = profile.kind;
-    if (kind != ServiceKind.local) {
-      final profiles = profilesFor(kind);
-      final previous = profiles.where((p) => p.key == profile.key).firstOrNull;
-      _saveProfiles(kind, [
-        profile.name.isEmpty ? profile.copyWith(name: previous?.name) : profile,
-        for (final p in profiles)
-          if (p.key != profile.key) p,
-      ]);
+    final key = profile.key;
+    final access =
+        startup ?? (kind == ServiceKind.local ? StartupAccess.direct : null);
+    _db.execute('BEGIN');
+    try {
+      if (kind != ServiceKind.local) {
+        final profiles = profilesFor(kind);
+        final previous = profiles.where((p) => p.key == key).firstOrNull;
+        _saveProfiles(kind, [
+          profile.name.isEmpty
+              ? profile.copyWith(name: previous?.name)
+              : profile,
+          for (final p in profiles)
+            if (p.key != key) p,
+        ]);
+      }
+      _db.execute(
+        "INSERT OR REPLACE INTO settings VALUES('lastService',?),('startupTarget',?)",
+        [kind.name, access == null ? '' : '${kind.name}:$key:${access.name}'],
+      );
+      _db.execute('COMMIT');
+    } catch (_) {
+      _db.execute('ROLLBACK');
+      rethrow;
     }
-    _db.execute("INSERT OR REPLACE INTO settings VALUES('lastService',?)", [
-      kind.name,
-    ]);
   }
 
   void forgetService(ServiceKind kind) {
+    if (_setting('startupTarget')?.startsWith('${kind.name}:') == true) {
+      clearStartupTarget();
+    }
     for (final profile in profilesFor(kind)) {
       serverIndex.clear(profile.key);
     }

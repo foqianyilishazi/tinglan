@@ -62,7 +62,7 @@ class Gateway {
   // At most twelve compressed covers, each limited to 2 MiB. No signed URLs
   // are persisted. A gateway change gets a separate cache key.
   final _artwork = <String, Future<Uint8List?>>{};
-  final _downloads = <http.Client>{};
+  final _pending = <http.Client>{};
   bool _closed = false;
   bool get configured => !_closed && gatewayUri(address()) != null;
 
@@ -71,11 +71,12 @@ class Gateway {
     _closed = true;
     playlistOrders.clear();
     server?.close();
+    meting?.close();
     _artwork.clear();
-    for (final client in _downloads.toList()) {
+    for (final client in _pending.toList()) {
       client.close();
     }
-    _downloads.clear();
+    _pending.clear();
   }
 
   bool canAccess(Track track) =>
@@ -155,7 +156,7 @@ class Gateway {
     final playable = await _online(track);
     if (_closed) throw const MusicError('音乐服务已断开');
     final client = _client();
-    _downloads.add(client);
+    _pending.add(client);
     Directory? staging;
     IOSink? sink;
     const limit = 512 * 1024 * 1024;
@@ -212,7 +213,7 @@ class Gateway {
     } on IOException {
       throw const MusicError('下载失败，请检查网络和存储空间');
     } finally {
-      if (_downloads.remove(client)) client.close();
+      if (_pending.remove(client)) client.close();
       try {
         await sink?.close();
       } on IOException {
@@ -278,8 +279,9 @@ class Gateway {
   Future<Uint8List?> _loadArtwork(Track track) async {
     if (server != null) return server!.artwork(track);
     final uri = await picture(track);
-    if (uri == null) return null;
+    if (uri == null || _closed) return null;
     final client = _client();
+    _pending.add(client);
     try {
       return await _fetch(
         client,
@@ -293,14 +295,16 @@ class Gateway {
     } on IOException {
       throw const MusicError('封面暂不可用');
     } finally {
-      client.close();
+      if (_pending.remove(client)) client.close();
     }
   }
 
   Future<Object?> _request(MusicSource source, String type, String id) async {
+    if (_closed) throw const MusicError('音乐服务已断开');
     final uri = gatewayUri(address());
     if (uri == null) throw const MusicError('请先在「我的」设置授权网关');
     final client = _client();
+    _pending.add(client);
     try {
       final bytes = await _fetch(
         client,
@@ -309,7 +313,9 @@ class Gateway {
         ),
       ).timeout(const Duration(seconds: 12));
       final result = await Isolate.run(() => _decode(bytes, source.name, type));
-      if (gatewayUri(address()) != uri) throw const MusicError('网关已切换，请重新尝试');
+      if (_closed || gatewayUri(address()) != uri) {
+        throw const MusicError('网关已切换，请重新尝试');
+      }
       return result;
     } on TimeoutException {
       throw const MusicError('网关响应超时，请重试', retryable: true);
@@ -320,7 +326,7 @@ class Gateway {
     } on IOException {
       throw const MusicError('网络连接失败，请检查网关和证书');
     } finally {
-      client.close();
+      if (_pending.remove(client)) client.close();
     }
   }
 }

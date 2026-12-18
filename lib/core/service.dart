@@ -31,6 +31,27 @@ enum ServiceKind {
   };
 }
 
+/// What the last successful connection permits at startup, independently of
+/// any other login a user may have saved for the same endpoint.
+enum StartupAccess {
+  direct,
+  saved,
+  prompt,
+  otp;
+
+  bool supports(ServiceProfile profile) => switch (this) {
+    direct =>
+      profile.kind == ServiceKind.local ||
+          profile.kind == ServiceKind.meting ||
+          profile.kind == ServiceKind.webdav,
+    saved => profile.rememberLogin,
+    prompt => profile.kind != ServiceKind.local,
+    otp => profile.kind == ServiceKind.audioStation && profile.rememberLogin,
+  };
+}
+
+typedef StartupTarget = ({ServiceProfile profile, StartupAccess access});
+
 /// Only non-secret preferences. No username, password, token or stream URL.
 class ServiceProfile {
   const ServiceProfile._(

@@ -54,8 +54,19 @@ final class MetingClient {
   }
 
   final Uri endpoint;
-  final String _token;
+  String _token;
   final http.Client Function() _client;
+  final _pending = <http.Client>{};
+  bool _closed = false;
+
+  void close() {
+    _closed = true;
+    _token = '';
+    for (final client in _pending.toList()) {
+      client.close();
+    }
+    _pending.clear();
+  }
 
   Future<List<Track>> search(MusicSource source, String keyword) async {
     if (keyword.trim().isEmpty) return [];
@@ -123,6 +134,7 @@ final class MetingClient {
   }
 
   Future<Object?> _request(MusicSource source, String type, String id) async {
+    if (_closed) throw const MusicError('音乐服务已断开');
     if (!MusicSource.metingSources.contains(source) ||
         id.isEmpty ||
         utf8.encode(id).length > 512 ||
@@ -137,13 +149,16 @@ final class MetingClient {
     )..followRedirects = false;
     if (_token.isNotEmpty) request.headers['Authorization'] = 'Bearer $_token';
     final client = _client();
+    _pending.add(client);
     try {
-      return await _fetch(
+      final result = await _fetch(
         client,
         request,
         source,
         type,
       ).timeout(const Duration(seconds: 12));
+      if (_closed) throw const MusicError('音乐服务已断开');
+      return result;
     } on _AccessDenied catch (denied) {
       final status = denied.status == null ? '' : '（HTTP ${denied.status}）';
       final hint = _token.isEmpty
@@ -159,7 +174,7 @@ final class MetingClient {
     } on IOException {
       throw const MusicError('连接失败，请检查网络和证书');
     } finally {
-      client.close();
+      if (_pending.remove(client)) client.close();
     }
   }
 }

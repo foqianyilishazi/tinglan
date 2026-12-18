@@ -76,6 +76,28 @@ class SettingsPage extends StatelessWidget {
       ? profile.kind.label
       : '${profile.kind.label} · ${Uri.parse(profile.address).host}';
 
+  Widget _startupChoice(BuildContext context) {
+    final enabled = library.resumeLastService;
+    return SwitchListTile.adaptive(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      secondary: const Icon(Icons.history_rounded),
+      title: const Text('启动时打开上次服务'),
+      subtitle: Text(switch ((enabled, service?.kind)) {
+        (false, _) => '每次启动时手动选择音乐来源。',
+        (true, ServiceKind.local) => '直接打开本地音乐，不会自动播放。',
+        _ => '公开或已记住登录的服务会尝试自动连接，需要验证时打开登录页。不会自动播放。',
+      }),
+      value: enabled,
+      onChanged: (value) {
+        try {
+          library.resumeLastService = value;
+        } catch (_) {
+          notice(context, '启动偏好保存失败，请检查存储空间');
+        }
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListView(
     padding: EdgeInsets.zero,
@@ -97,7 +119,7 @@ class SettingsPage extends StatelessWidget {
         ),
       ),
       const Divider(),
-      if (service case final profile?)
+      if (service case final profile?) ...[
         ListTile(
           contentPadding: const EdgeInsets.symmetric(
             horizontal: 12,
@@ -112,8 +134,9 @@ class SettingsPage extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
           ),
           onTap: onSwitch,
-        )
-      else
+        ),
+        _startupChoice(context),
+      ] else
         ListTile(
           contentPadding: const EdgeInsets.symmetric(
             horizontal: 12,
@@ -150,7 +173,7 @@ class SettingsPage extends StatelessWidget {
         onTap: () => showAboutDialog(
           context: context,
           applicationName: '听澜',
-          applicationVersion: '0.1.0',
+          applicationVersion: '0.1.4',
           applicationIcon: const BrandMark(size: 48),
         ),
       ),

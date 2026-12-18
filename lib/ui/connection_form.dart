@@ -15,10 +15,14 @@ class ConnectionForm extends StatefulWidget {
     required this.kind,
     required this.services,
     this.selected,
+    this.fillLogin = true,
+    this.startupHint,
   });
   final ServiceKind kind;
   final ClientConnections services;
   final ServiceProfile? selected;
+  final bool fillLogin;
+  final String? startupHint;
 
   @override
   State<ConnectionForm> createState() => _ConnectionFormState();
@@ -83,6 +87,7 @@ class _ConnectionFormState extends State<ConnectionForm> {
     // A protocol tile is not permission to unlock the most recent account.
     if (saved != null &&
         saved == selected &&
+        widget.fillLogin &&
         saved.rememberLogin &&
         widget.services.logins.available) {
       _restore(saved);
@@ -145,7 +150,9 @@ class _ConnectionFormState extends State<ConnectionForm> {
     _reset();
     setState(() => _busy = true);
     try {
-      final login = await widget.services.logins.read(saved);
+      final login = await widget.services.logins
+          .read(saved)
+          .timeout(const Duration(seconds: 12));
       if (!mounted ||
           _saved != saved ||
           _address.text != saved.address ||
@@ -175,7 +182,20 @@ class _ConnectionFormState extends State<ConnectionForm> {
       );
       if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
       _cancel = null; // Ownership passes to ServiceHome.
-      Navigator.pop(context, (profile: profile, gateway: result.gateway));
+      final saved =
+          _remember &&
+          profile.rememberLogin &&
+          (_user.text.isNotEmpty || _secret.text.isNotEmpty);
+      final startup = !saved
+          ? result.startup
+          : _nas && _otp.text.trim().isNotEmpty
+          ? StartupAccess.otp
+          : StartupAccess.saved;
+      Navigator.pop<MusicConnection>(context, (
+        profile: profile,
+        gateway: result.gateway,
+        startup: startup,
+      ));
     } finally {
       _saving = false;
     }
@@ -324,7 +344,11 @@ class _ConnectionFormState extends State<ConnectionForm> {
                               ),
                             SizedBox(height: compact ? 10 : 16),
                             Text(
-                              _help,
+                              widget.startupHint != null &&
+                                      _saved != null &&
+                                      _tested == null
+                                  ? widget.startupHint!
+                                  : _help,
                               style: context.type.bodyMedium?.copyWith(
                                 color: colors.onSurfaceVariant,
                                 height: 1.5,
@@ -378,7 +402,11 @@ class _ConnectionFormState extends State<ConnectionForm> {
             : (checked) => setState(() => _remember = checked == true),
         title: const Text('记住登录'),
         subtitle: Text(
-          _restored && !_remember ? '进入后删除此服务器的已存登录。' : '进入后仅在本机安全保存，不含动态验证码。',
+          _restored && !_remember
+              ? '进入后删除此服务器的已存登录。'
+              : widget.services.library.resumeLastService
+              ? '仅在本机安全保存，下次启动自动连接。动态验证码仍需填写。'
+              : '进入后仅在本机安全保存，不含动态验证码。',
         ),
       ),
     ],

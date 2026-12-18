@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:openm/core/connections.dart';
 import 'package:openm/core/gateway.dart';
+import 'package:openm/core/server_logins.dart';
 import 'package:openm/core/service.dart';
 import 'package:openm/ui/service_home.dart';
 import 'package:openm/core/library.dart';
@@ -84,6 +85,27 @@ class _Player extends ChangeNotifier implements Player {
   Future<void> seek(Duration position) async {
     this.position = position;
     positions.add(position);
+  }
+}
+
+class _Vault extends ServerLogins {
+  final values = <String, ServerLogin>{};
+  final reads = <String>[];
+  Future<ServerLogin>? pending;
+
+  @override
+  bool get available => true;
+  @override
+  Future<void> write(ServiceProfile profile, ServerLogin login) async {
+    values[profile.key] = login;
+  }
+
+  @override
+  Future<ServerLogin> read(ServiceProfile profile) async {
+    reads.add(profile.key);
+    if (pending != null) return pending!;
+    if (!values.containsKey(profile.key)) throw StateError('locked');
+    return values[profile.key]!;
   }
 }
 
@@ -214,7 +236,7 @@ void main() {
     expect(find.text('选择音乐来源'), findsOneWidget);
   });
 
-  testWidgets('每次启动先选服务，本地库不联网，切换释放当前播放', (tester) async {
+  testWidgets('旧在线档案首次启动先选服务，本地库不联网，切换释放当前播放', (tester) async {
     library.rememberService(
       ServiceProfile(ServiceKind.meting, 'https://last.example'),
     );
@@ -238,6 +260,229 @@ void main() {
     expect(player.current, isNull);
     expect(find.text('选择音乐来源'), findsOneWidget);
     expect(library.lastService, ServiceKind.local);
+  });
+
+  group('冷启动恢复服务', () {
+    late _Vault vault;
+    late ClientConnections services;
+    final requests = <String>[];
+    final home = ServiceProfile(
+      ServiceKind.navidrome,
+      'https://music.example/home',
+      rememberLogin: true,
+    );
+    final login = (username: 'listener', secret: 'test-only');
+    final fields = find.byType(TextField);
+    String field(int i) =>
+        (fields.at(i).evaluate().single.widget as TextField).controller!.text;
+
+    setUp(() {
+      vault = _Vault();
+      requests.clear();
+    });
+    tearDown(() => services.leave());
+
+    Future<void> boot(
+      WidgetTester tester, {
+      MockClientHandler? handler,
+      bool settle = true,
+    }) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      services = ClientConnections(
+        library,
+        logins: vault,
+        client: () => MockClient((request) async {
+          requests.add(request.url.path);
+          if (handler != null) return handler(request);
+          expect(request.url.host, 'music.example');
+          expect(request.url.queryParameters['u'], 'listener');
+          return http.Response(
+            '{"subsonic-response":{"status":"ok","randomSongs":{"song":[]}}}',
+            200,
+          );
+        }),
+      );
+      await tester.pumpWidget(
+        OpenM(
+          home: ServiceHome(
+            services: services,
+            player: player,
+            onLeave: player.stop,
+          ),
+        ),
+      );
+      if (settle) await tester.pumpAndSettle();
+    }
+
+    Future<void> restart(WidgetTester tester) async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      services.leave();
+      library.dispose();
+      library = Library.open(dir);
+      requests.clear();
+      await boot(tester);
+    }
+
+    testWidgets('本地库直接打开且不播放，手动切换后重启停留在选服页', (tester) async {
+      await boot(tester);
+      await tap(tester, find.text('本地音乐'));
+      await restart(tester);
+      expect(find.text('导入本地音乐'), findsOneWidget);
+      expect(player.current, isNull);
+      await tap(tester, find.byTooltip('切换音乐服务'));
+      await restart(tester);
+      expect(find.text('选择音乐来源'), findsOneWidget);
+      expect(vault.reads, isEmpty);
+      expect(requests, isEmpty);
+    });
+
+    testWidgets('从记住登录到连续两次重启都只访问原服务器；关闭偏好后不读凭据', (tester) async {
+      await boot(tester);
+      await tap(tester, find.text('Navidrome'));
+      await tester.enterText(fields.first, home.address);
+      await tester.enterText(fields.at(1), login.username);
+      await tester.enterText(fields.last, login.secret);
+      await tap(tester, find.text('记住登录'));
+      await tap(tester, find.text('测试连接'));
+      expect(library.startupTarget, isNull);
+      await tap(tester, find.text('进入'));
+      expect(library.startupTarget?.access, StartupAccess.saved);
+      for (var i = 1; i <= 2; i++) {
+        await restart(tester);
+        expect(vault.reads, List.filled(i, home.key));
+        expect(services.current?.profile.key, home.key);
+        expect(requests, [
+          '/home/rest/ping.view',
+          '/home/rest/getRandomSongs.view',
+        ]);
+        expect(player.playing, isFalse);
+      }
+      await tap(tester, find.text('我的'));
+      await tap(tester, find.text('启动时打开上次服务'));
+      await restart(tester);
+      expect(find.text('选择音乐来源'), findsOneWidget);
+      expect(requests, isEmpty);
+      expect(vault.reads, hasLength(2));
+    });
+
+    testWidgets('临时账号不冒用同地址保存的旧账号，直达表单且可退回选择页', (tester) async {
+      vault.values[home.key] = (username: 'previous', secret: 'unused');
+      library.rememberService(home);
+      await boot(tester);
+      await tap(tester, find.text('Navidrome'));
+      await tester.enterText(fields.at(1), login.username);
+      await tester.enterText(fields.last, login.secret);
+      await tap(tester, find.text('连接'));
+      expect(library.startupTarget?.access, StartupAccess.prompt);
+      await restart(tester);
+      expect(field(0), home.address);
+      expect(field(1), isEmpty);
+      expect(field(2), isEmpty);
+      expect(vault.reads, isEmpty);
+      expect(requests, isEmpty);
+      await tap(tester, find.byType(BackButton));
+      expect(find.text('选择音乐来源'), findsOneWidget);
+      expect(library.startupTarget, isNull);
+    });
+
+    testWidgets('公开 WebDAV 直接打开原目录，不加载旧凭据', (tester) async {
+      final dav = ServiceProfile(
+        ServiceKind.webdav,
+        'https://dav.example/Music/',
+        rememberLogin: true,
+      );
+      library.rememberService(dav, startup: StartupAccess.direct);
+      await boot(
+        tester,
+        handler: (request) async {
+          expect(request.headers.containsKey('Authorization'), isFalse);
+          return http.Response(
+            '<multistatus xmlns="DAV:"><response><href>/Music/</href><propstat><prop>'
+            '<resourcetype><collection/></resourcetype></prop><status>HTTP/1.1 200 OK</status>'
+            '</propstat></response></multistatus>',
+            207,
+          );
+        },
+      );
+      expect(requests, ['/Music/']);
+      expect(vault.reads, isEmpty);
+      expect(services.current?.profile.key, dav.key);
+    });
+
+    testWidgets('需要动态验证码时只填入已存登录，不发出缺少验证码的请求', (tester) async {
+      final nas = ServiceProfile(
+        ServiceKind.audioStation,
+        'https://nas.example',
+        rememberLogin: true,
+      );
+      vault.values[nas.key] = login;
+      library.rememberService(nas, startup: StartupAccess.otp);
+      await boot(tester);
+      expect(field(1), login.username);
+      expect(field(3), isEmpty);
+      expect(vault.reads, [nas.key]);
+      expect(requests, isEmpty);
+      expect(services.current, isNull);
+    });
+
+    testWidgets('凭据不可用时原表单可重填，不循环尝试也不降级匿名', (tester) async {
+      library.rememberService(home, startup: StartupAccess.saved);
+      await boot(tester);
+      expect(field(0), home.address);
+      expect(find.textContaining('无法读取已存登录'), findsOneWidget);
+      expect(vault.reads, [home.key]);
+      expect(requests, isEmpty);
+    });
+
+    testWidgets('系统登录读取超时能回到表单，迟到凭据不触发请求', (tester) async {
+      library.rememberService(home, startup: StartupAccess.saved);
+      final read = Completer<ServerLogin>();
+      vault.pending = read.future;
+      await boot(tester, settle: false);
+      await tester.pump(const Duration(seconds: 13));
+      await tester.pumpAndSettle();
+      expect(field(0), home.address);
+      expect(find.textContaining('无法读取已存登录'), findsOneWidget);
+      read.complete(login);
+      await tester.pumpAndSettle();
+      expect(field(1), isEmpty);
+      expect(requests, isEmpty);
+    });
+
+    testWidgets('服务器拒绝访问只尝试一次，允许返回并转入本地音乐', (tester) async {
+      library.rememberService(home, startup: StartupAccess.saved);
+      vault.values[home.key] = login;
+      await boot(tester, handler: (request) async => http.Response('', 401));
+      expect(field(0), home.address);
+      expect(requests, ['/home/rest/ping.view']);
+      expect(vault.reads, [home.key]);
+      expect(find.textContaining('服务器拒绝访问'), findsOneWidget);
+      await tap(tester, find.byType(BackButton));
+      await tap(tester, find.text('本地音乐'));
+      expect(services.current?.profile.kind, ServiceKind.local);
+    });
+
+    for (final reading in [true, false]) {
+      testWidgets('取消${reading ? "解锁" : "连接"}后迟到结果不覆盖手动选择', (tester) async {
+        library.rememberService(home, startup: StartupAccess.saved);
+        final pending = Completer<ServerLogin>();
+        final response = Completer<http.Response>();
+        vault.pending = pending.future;
+        if (!reading) pending.complete(login);
+        await boot(tester, handler: (_) => response.future, settle: false);
+        await tester.pump();
+        await tap(tester, find.text('选择其他服务'));
+        await tap(tester, find.text('本地音乐'));
+        if (reading) pending.complete(login);
+        response.complete(
+          http.Response('{"subsonic-response":{"status":"ok"}}', 200),
+        );
+        await tester.pumpAndSettle();
+        expect(requests, reading ? isEmpty : hasLength(1));
+        expect(services.current?.profile.kind, ServiceKind.local);
+        expect(library.startupTarget?.profile.kind, ServiceKind.local);
+      });
+    }
   });
 
   testWidgets('连接表单：所有服务的标签在所属行内，不被卡片裁切或压到分隔线', (tester) async {

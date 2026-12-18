@@ -8,7 +8,8 @@ import 'track.dart';
 
 typedef ServerLogin = ({String username, String secret});
 
-/// Only invoked after an explicit choice. No fallback to a file or SQLite.
+/// Only for a selected profile or an explicitly remembered startup login.
+/// No fallback to a file or SQLite.
 /// OTPs are deliberately absent from both the interface and the payload.
 class ServerLogins {
   const ServerLogins();
