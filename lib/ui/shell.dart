@@ -1,3 +1,4 @@
+import 'dart:io' show File;
 import 'dart:ui' show ImageFilter;
 
 import 'package:file_picker/file_picker.dart';
@@ -7,6 +8,7 @@ import '../core/desktop_panels.dart';
 import '../core/gateway.dart';
 import '../core/l10n.dart';
 import '../core/library.dart';
+import '../core/playlist_order.dart';
 import '../core/resume.dart';
 import '../core/service.dart';
 import '../core/song_pages.dart';
@@ -29,6 +31,9 @@ import 'server_catalog.dart';
 import 'tracks.dart';
 import 'webdav_browser.dart';
 import 'welcome.dart';
+
+part 'home_picks.dart';
+part 'home_mixes.dart';
 
 class Shell extends StatefulWidget {
   const Shell({
@@ -116,6 +121,16 @@ class _ShellState extends State<Shell> {
   Player get player => widget.player;
   VoidCallback? get _importAction => _choosing || db.importing ? null : _import;
 
+  int _homeRequest = 0;
+  String? _pendingHome;
+
+  int _beginPick(String? key) {
+    setState(() => _pendingHome = key);
+    return ++_homeRequest;
+  }
+
+  void _cancelPick() => _beginPick(null);
+
   void _go(
     int page, {
     MusicSource? source,
@@ -125,6 +140,8 @@ class _ShellState extends State<Shell> {
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _page = page;
+      _homeRequest++;
+      _pendingHome = null;
       _initialSource = source ?? _defaultSource;
       if (page == 2) _collectionPage = localPage;
       _showIndex = false;
@@ -509,7 +526,7 @@ class _ShellState extends State<Shell> {
                     : player.playing
                     ? '暂停'
                     : '播放',
-                onPlay: player.toggle,
+                onPlay: player.manualToggle,
               ),
             ),
           SliverToBoxAdapter(
@@ -522,6 +539,7 @@ class _ShellState extends State<Shell> {
               ),
             ),
           ),
+          _mixes(),
           if (_recent.isNotEmpty) _shelf(_recent, online: true),
         ],
       );
@@ -548,13 +566,21 @@ class _ShellState extends State<Shell> {
       final songs = snapshot.data ?? const <Track>[];
       final error = snapshot.error;
       final showSongs = !loading && error == null && songs.isNotEmpty;
+      final saved = _savedOnline;
+      final feature = saved == null && showSongs
+          ? SliverToBoxAdapter(child: _featuredRecommendation(songs))
+          : null;
+      final shortcutsFirst =
+          !_wide &&
+          _hasCatalog &&
+          MediaQuery.textScalerOf(context).scale(16) >= 24;
       return CustomScrollView(
         key: const PageStorageKey('server'),
         slivers: [
-          if (_savedOnline case final saved?)
-            SliverToBoxAdapter(child: _resumeFeature(saved, online: true))
-          else if (showSongs)
-            SliverToBoxAdapter(child: _featuredRecommendation(songs)),
+          if (saved != null)
+            SliverToBoxAdapter(child: _resumeFeature(saved, online: true)),
+          ..._serverPicks(),
+          if (feature != null && !shortcutsFirst) feature,
           if (_hasCatalog && !_wide)
             SliverToBoxAdapter(
               child: Padding(
@@ -567,6 +593,8 @@ class _ShellState extends State<Shell> {
                 ),
               ),
             ),
+          if (feature != null && shortcutsFirst) feature,
+          _mixes(),
           if (_recent.isNotEmpty) _shelf(_recent, online: true),
           SliverToBoxAdapter(
             child: Padding(
@@ -581,12 +609,6 @@ class _ShellState extends State<Shell> {
                   _sectionTitle('随机推荐'),
                   Wrap(
                     children: [
-                      if (_sections.contains(ServerSection.albums))
-                        TextButton.icon(
-                          onPressed: _newestAlbums,
-                          icon: const Icon(Icons.album_outlined),
-                          label: const Text('最近添加'),
-                        ),
                       TextButton.icon(
                         icon: const Icon(Icons.refresh_rounded),
                         label: Text(error == null ? '换一批' : '重试'),
@@ -662,7 +684,8 @@ class _ShellState extends State<Shell> {
       caption: '随心听',
       action: playing ? '暂停' : '播放',
       playing: playing,
-      onPlay: () => current ? player.toggle() : player.start(songs, index),
+      onPlay: () =>
+          current ? player.manualToggle() : player.start(songs, index),
       onBrowse: songs.length == 1
           ? null
           : (step) => setState(() => _preview = (index + step) % songs.length),
@@ -682,55 +705,61 @@ class _ShellState extends State<Shell> {
         ),
       );
 
-  void _newestAlbums() => Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (context) => DesktopPlaybackShortcuts(
-        player: player,
-        child: Scaffold(
-          appBar: AppBar(title: const Text('最近添加')),
-          body: SafeArea(
-            child: Column(
-              children: [
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    child: ServerCatalog(
-                      gateway: widget.gateway,
-                      library: db,
-                      player: player,
-                      artists: false,
-                      newest: true,
+  Future<void> _newestAlbums() async {
+    _cancelPick();
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) => DesktopPlaybackShortcuts(
+          player: player,
+          child: Scaffold(
+            appBar: AppBar(title: Text(context.l10n.recentlyAdded)),
+            body: SafeArea(
+              child: Column(
+                children: [
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      child: ServerCatalog(
+                        gateway: widget.gateway,
+                        library: db,
+                        player: player,
+                        artists: false,
+                        newest: true,
+                      ),
                     ),
                   ),
-                ),
-                ListenableBuilder(
-                  listenable: player,
-                  builder: (_, _) => MiniPlayer(
-                    player,
-                    db,
-                    gateway: widget.gateway,
-                    desktopPanels: widget.desktopPanels,
+                  ListenableBuilder(
+                    listenable: player,
+                    builder: (_, _) => MiniPlayer(
+                      player,
+                      db,
+                      gateway: widget.gateway,
+                      desktopPanels: widget.desktopPanels,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
       ),
-    ),
-  );
+    );
+    if (mounted) setState(() {});
+  }
 
   Widget _resumeFeature(PlaybackBookmark saved, {required bool online}) {
     final active = player;
     return ListeningFeature(
       gateway: widget.gateway,
       song: saved.tracks[saved.index],
-      caption: '上次播放',
-      action: '继续播放',
-      progress: [
-        if (saved.position > Duration.zero) '听到 ${clock(saved.position)}',
-        '${online ? '在线' : '离线'}队列 ${saved.tracks.length} 首',
-      ].join(' · '),
+      caption: context.l10n.lastPlayed,
+      action: context.l10n.continuePlayback,
+      resumePosition: saved.position,
+      progress: context.l10n.savedQueue(
+        online,
+        saved.tracks.length,
+        saved.position > Duration.zero ? clock(saved.position) : null,
+      ),
       onPlay: () => active is RestorablePlayer
           ? active.restore(saved)
           : active.start(
@@ -770,7 +799,7 @@ class _ShellState extends State<Shell> {
                         ? '暂停'
                         : '播放',
                     onPlay: () => live
-                        ? player.toggle()
+                        ? player.manualToggle()
                         : player.start(
                             db.tracks,
                             db.tracks.indexWhere((t) => t.key == feature.key),
@@ -778,6 +807,8 @@ class _ShellState extends State<Shell> {
                   ),
           ),
         ),
+        ..._localPicks(),
+        _mixes(),
         SliverToBoxAdapter(
           child: Wrap(
             spacing: 12,

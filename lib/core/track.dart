@@ -33,6 +33,10 @@ class Track {
     this.discNumber,
     this.fileFormat,
     this.bitrateKbps,
+    this.sampleRateHz,
+    this.bitDepth,
+    this.channelCount,
+    this.replayGain,
     this.starred = false,
     this.playlistIndex,
     this.playlistEntryId,
@@ -62,6 +66,11 @@ class Track {
   // playback based on an extension, a remote query string or a cache name.
   final String? fileFormat;
   final int? bitrateKbps;
+  final int? sampleRateHz;
+  final int? bitDepth;
+  final int? channelCount;
+  final ReplayGain? replayGain;
+
   String? get audioDetails {
     final name = source == MusicSource.local ? path : null;
     final ext =
@@ -72,6 +81,12 @@ class Track {
         ext.toUpperCase(),
       if (bitrateKbps case final int rate when rate > 0 && rate <= 100000)
         '$rate kbps',
+      if (sampleRateHz case final int hz when hz > 0 && hz <= 50000000)
+        '${hz % 1000 == 0 ? hz ~/ 1000 : hz / 1000} kHz',
+      if (bitDepth case final int bits when bits > 0 && bits <= 64) '$bits bit',
+      if (channelCount case final int channels
+          when channels > 0 && channels <= 64)
+        '$channels ch',
     ];
     return parts.isEmpty ? null : parts.join('  ·  ');
   }
@@ -119,13 +134,70 @@ class Track {
     trackNumber: positiveTrackNumber(row['trackNumber']),
     discNumber: positiveTrackNumber(row['discNumber']),
     fileFormat: row['fileFormat'] as String?,
-    bitrateKbps: row['bitrateKbps'] as int?,
+    bitrateKbps: audioTagInt(row['bitrateKbps'], 100000),
+    sampleRateHz: audioTagInt(row['sampleRateHz'], 50000000),
+    bitDepth: audioTagInt(row['bitDepth'], 64),
+    channelCount: audioTagInt(row['channelCount'], 64),
+    replayGain: ReplayGain.parse(row['replayGain']),
     starred: row['starred'] == true,
     path: path ?? row['path'] as String?,
     artworkId: row['artworkId']?.toString() ?? row['pic_id']?.toString(),
     lyricId: row['lyricId']?.toString() ?? row['lyric_id']?.toString(),
     duration: trackDuration(row['durationMs']),
   );
+}
+
+int? audioTagInt(Object? raw, int max) {
+  final n = raw is num
+      ? raw
+      : raw is String
+      ? num.tryParse(raw)
+      : null;
+  return n != null && n > 0 && n <= max && n == n.toInt() ? n.toInt() : null;
+}
+
+/// Source tags, never inferred from the codec or measured output.
+class ReplayGain {
+  const ReplayGain._(
+    this.trackGain,
+    this.trackPeak,
+    this.albumGain,
+    this.albumPeak,
+  );
+
+  final double? trackGain;
+  final double? trackPeak;
+  final double? albumGain;
+  final double? albumPeak;
+
+  // Prefer track gain and never mix its peak with the album's gain.
+  double get decibels => trackGain ?? albumGain!;
+  double? get peak => trackGain != null ? trackPeak : albumPeak;
+
+  static ReplayGain? parse(Object? tags) {
+    if (tags is! Map) return null;
+    double? read(String key, {bool peak = false}) {
+      final raw = tags[key];
+      final value = raw is num
+          ? raw.toDouble()
+          : raw is String
+          ? double.tryParse(raw)
+          : null;
+      if (value == null || !value.isFinite) return null;
+      if (peak) return value > 0 && value <= 16 ? value : null;
+      return value.abs() <= 60 ? value : null;
+    }
+
+    final track = read('trackGain');
+    final album = read('albumGain');
+    if (track == null && album == null) return null;
+    return ReplayGain._(
+      track,
+      read('trackPeak', peak: true),
+      album,
+      read('albumPeak', peak: true),
+    );
+  }
 }
 
 /// Tags can contain a number or a position/total pair, e.g. "03/12".
@@ -147,8 +219,32 @@ Duration? trackDuration(Object? ms) =>
 
 typedef Playable = ({Uri uri, Duration? duration});
 
+/// Only these fixed descriptions may reach system media controls.
+enum PlaybackIssue {
+  connection('连接失败，请检查网络或服务器'),
+  timeout('连接超时'),
+  access('无播放权限，请检查账号授权'),
+  account('请连接这首歌所属的音乐服务'),
+  missing('文件不存在，请重新导入'),
+  unavailable('音源暂不可用'),
+  server('服务繁忙，请稍后重试'),
+  unknown('播放失败，请重试');
+
+  const PlaybackIssue(this.message);
+  final String message;
+
+  static PlaybackIssue? httpStatus(int status) => switch (status) {
+    401 || 403 => access,
+    404 || 410 => unavailable,
+    408 || 504 => timeout,
+    429 || >= 500 && < 600 => server,
+    _ => null,
+  };
+}
+
 class MusicError implements Exception {
-  const MusicError(this.message, {this.retryable = false});
+  const MusicError(this.message, {this.retryable = false, this.issue});
+  final PlaybackIssue? issue;
   final bool retryable;
   final String message;
   @override

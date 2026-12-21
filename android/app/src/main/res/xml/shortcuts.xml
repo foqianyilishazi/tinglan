@@ -1,0 +1,11 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="recent" android:shortcutShortLabel="@string/quick_recent" android:icon="@mipmap/ic_launcher">
+        <intent android:action="app.openm.openm.quick.recent" android:targetPackage="app.openm.openm" android:targetClass="app.openm.openm.QuickPlayback" />
+    </shortcut>
+    <shortcut android:shortcutId="favorites" android:shortcutShortLabel="@string/quick_favorites" android:icon="@mipmap/ic_launcher">
+        <intent android:action="app.openm.openm.quick.favorites" android:targetPackage="app.openm.openm" android:targetClass="app.openm.openm.QuickPlayback" />
+    </shortcut>
+    <shortcut android:shortcutId="offline" android:shortcutShortLabel="@string/quick_offline" android:icon="@mipmap/ic_launcher">
+        <intent android:action="app.openm.openm.quick.offline" android:targetPackage="app.openm.openm" android:targetClass="app.openm.openm.QuickPlayback" />
+    </shortcut>
+</shortcuts>

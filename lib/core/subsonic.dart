@@ -330,7 +330,11 @@ class SubsonicClient extends EditableLibrary {
           artist: _text(row['displayArtist']) ?? _text(row['artist']) ?? '未知歌手',
           album: _text(row['album']) ?? '',
           fileFormat: _text(row['suffix']),
-          bitrateKbps: int.tryParse(row['bitRate'].toString()),
+          bitrateKbps: audioTagInt(row['bitRate'], 100000),
+          sampleRateHz: audioTagInt(row['samplingRate'], 50000000),
+          bitDepth: audioTagInt(row['bitDepth'], 64),
+          channelCount: audioTagInt(row['channelCount'], 64),
+          replayGain: ReplayGain.parse(row['replayGain']),
           trackNumber: positiveTrackNumber(row['track']),
           discNumber: positiveTrackNumber(row['discNumber']),
           starred:

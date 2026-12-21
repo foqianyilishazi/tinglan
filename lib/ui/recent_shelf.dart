@@ -79,7 +79,7 @@ class RecentShelf extends StatelessWidget {
       borderRadius: BorderRadius.circular(16),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () => active ? player.toggle() : player.start(songs, i),
+        onTap: () => active ? player.manualToggle() : player.start(songs, i),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(8, 8, 12, 8),
           child: Row(

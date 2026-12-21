@@ -346,7 +346,7 @@ private final class FloatingPlayerPanel: NonActivatingPanel {
       symbol: "xmark",
       pointSize: 11,
       tooltip: "关闭系统悬浮窗",
-      action: #selector(handleClose)
+      action: #selector(closeFloatingPanel)
     )
 
     let controlsStack = NSStackView(views: [
@@ -444,7 +444,7 @@ private final class FloatingPlayerPanel: NonActivatingPanel {
   @objc private func handleToggle() { onCommand("toggle") }
   @objc private func handleNext() { onCommand("next") }
   @objc private func handleToggleLyrics() { onCommand("toggleLyrics") }
-  @objc private func handleClose() { onCommand("closeFloating") }
+  @objc private func closeFloatingPanel() { onCommand("closeFloating") }
 }
 
 private final class CoverButton: NSButton {
@@ -510,7 +510,7 @@ private final class DesktopLyricsPanel: NonActivatingPanel {
   private let onActivateApp: () -> Void
 
   private let container = LyricsHoverView()
-  private let toolbar = NSView()
+  private let lyricsBar = NSView()
   private let currentLabel = NSTextField(labelWithString: "听澜")
   private let nextLabel = NSTextField(labelWithString: "")
 
@@ -548,11 +548,11 @@ private final class DesktopLyricsPanel: NonActivatingPanel {
       self?.handleHoverChanged(inside)
     }
 
-    toolbar.translatesAutoresizingMaskIntoConstraints = false
-    toolbar.wantsLayer = true
-    toolbar.layer?.cornerRadius = 13
-    toolbar.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
-    toolbar.alphaValue = 0
+    lyricsBar.translatesAutoresizingMaskIntoConstraints = false
+    lyricsBar.wantsLayer = true
+    lyricsBar.layer?.cornerRadius = 13
+    lyricsBar.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
+    lyricsBar.alphaValue = 0
 
     let dragIcon = NSImageView()
     dragIcon.image = symbolImage("line.3.horizontal", pointSize: 11, weight: .medium)
@@ -572,7 +572,7 @@ private final class DesktopLyricsPanel: NonActivatingPanel {
     let closeButton = makeToolbarButton(
       symbol: "xmark",
       tooltip: "关闭桌面歌词",
-      action: #selector(handleClose)
+      action: #selector(closeLyricsPanel)
     )
 
     let barStack = NSStackView(views: [dragIcon, lockButton, mainButton, closeButton])
@@ -580,13 +580,13 @@ private final class DesktopLyricsPanel: NonActivatingPanel {
     barStack.alignment = .centerY
     barStack.spacing = 8
     barStack.translatesAutoresizingMaskIntoConstraints = false
-    toolbar.addSubview(barStack)
+    lyricsBar.addSubview(barStack)
 
     NSLayoutConstraint.activate([
-      barStack.leadingAnchor.constraint(equalTo: toolbar.leadingAnchor, constant: 10),
-      barStack.trailingAnchor.constraint(equalTo: toolbar.trailingAnchor, constant: -10),
-      barStack.topAnchor.constraint(equalTo: toolbar.topAnchor, constant: 3),
-      barStack.bottomAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: -3),
+      barStack.leadingAnchor.constraint(equalTo: lyricsBar.leadingAnchor, constant: 10),
+      barStack.trailingAnchor.constraint(equalTo: lyricsBar.trailingAnchor, constant: -10),
+      barStack.topAnchor.constraint(equalTo: lyricsBar.topAnchor, constant: 3),
+      barStack.bottomAnchor.constraint(equalTo: lyricsBar.bottomAnchor, constant: -3),
     ])
 
     currentLabel.alignment = .center
@@ -605,15 +605,15 @@ private final class DesktopLyricsPanel: NonActivatingPanel {
     textStack.spacing = 4
     textStack.translatesAutoresizingMaskIntoConstraints = false
 
-    container.addSubview(toolbar)
+    container.addSubview(lyricsBar)
     container.addSubview(textStack)
 
     NSLayoutConstraint.activate([
-      toolbar.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
-      toolbar.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-      toolbar.heightAnchor.constraint(equalToConstant: 26),
+      lyricsBar.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
+      lyricsBar.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+      lyricsBar.heightAnchor.constraint(equalToConstant: 26),
 
-      textStack.topAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: 6),
+      textStack.topAnchor.constraint(equalTo: lyricsBar.bottomAnchor, constant: 6),
       textStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 20),
       textStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -20),
       textStack.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor, constant: -8),
@@ -688,10 +688,10 @@ private final class DesktopLyricsPanel: NonActivatingPanel {
     if animated {
       NSAnimationContext.runAnimationGroup { ctx in
         ctx.duration = 0.16
-        toolbar.animator().alphaValue = show ? 1.0 : 0.0
+        lyricsBar.animator().alphaValue = show ? 1.0 : 0.0
       }
     } else {
-      toolbar.alphaValue = show ? 1.0 : 0.0
+      lyricsBar.alphaValue = show ? 1.0 : 0.0
     }
     container.layer?.backgroundColor = bgColor
   }
@@ -727,7 +727,7 @@ private final class DesktopLyricsPanel: NonActivatingPanel {
 
   @objc private func handleToggleLock() { onCommand("toggleLyricsLock") }
   @objc private func handleActivateApp() { onActivateApp() }
-  @objc private func handleClose() { onCommand("closeLyrics") }
+  @objc private func closeLyricsPanel() { onCommand("closeLyrics") }
 }
 
 private final class LyricsHoverView: NSView {

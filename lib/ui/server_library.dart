@@ -417,6 +417,8 @@ class _ServerPlaylistsState extends State<ServerPlaylists> {
         if (!yes || !mounted) return;
         if (!allowed()) throw notWritableServerPlaylist;
         await client.deletePlaylist(list);
+        if (!mounted || !identical(client, _remote)) return;
+        widget.gateway.history?.updateList(list.id);
         widget.gateway.playlistOrders.remove(list.id);
       } else {
         final name = await playlistName(
@@ -430,6 +432,8 @@ class _ServerPlaylistsState extends State<ServerPlaylists> {
           await client.createPlaylist(name);
         } else {
           await client.renamePlaylist(list, name);
+          if (!mounted || !identical(client, _remote)) return;
+          widget.gateway.history?.updateList(list.id, name: name);
         }
       }
       if (mounted) notice(context, '服务器歌单已更新');
@@ -525,7 +529,14 @@ class _ServerPlaylistsState extends State<ServerPlaylists> {
                   ],
                 )
               : const Icon(Icons.chevron_right_rounded),
-          onTap: _writing ? null : () => setState(() => _selected = list),
+          onTap: _writing
+              ? null
+              : () {
+                  if (list.songCount != 0) {
+                    widget.gateway.history?.markList(list.id, list.name);
+                  }
+                  setState(() => _selected = list);
+                },
         );
       },
     ),
@@ -700,6 +711,17 @@ class _PlaylistDetailState extends State<PlaylistDetail> {
       _ordered = _order.apply(source);
     }
     return [
+      SliverToBoxAdapter(
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: BatchCacheButton(
+            widget.library,
+            widget.gateway,
+            _ordered,
+            '歌单',
+          ),
+        ),
+      ),
       PlaylistFilter(
         ordered: _ordered,
         local: false,

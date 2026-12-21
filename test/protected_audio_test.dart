@@ -46,6 +46,33 @@ http.StreamedResponse _partial(String range, {int? length}) =>
     );
 
 void main() {
+  test('仅保留 HTTP 分类，成功分段清除旧错误', () async {
+    var status = 200;
+    final audio = ProtectedAudio(
+      _uri,
+      _headers,
+      client: () =>
+          _Client(() => http.StreamedResponse(const Stream.empty(), status)),
+    );
+    for (final entry in const {
+      401: PlaybackIssue.access,
+      403: PlaybackIssue.access,
+      404: PlaybackIssue.unavailable,
+      410: PlaybackIssue.unavailable,
+      429: PlaybackIssue.server,
+      503: PlaybackIssue.server,
+      504: PlaybackIssue.timeout,
+    }.entries) {
+      status = entry.key;
+      await expectLater(audio.request(), throwsA(_redacted));
+      expect(audio.issue, entry.value);
+    }
+    status = 200;
+    await (await audio.request()).stream.drain<void>();
+    expect(audio.issue, isNull);
+    audio.close();
+  });
+
   test(
     'authenticated seeks convert end-exclusive ranges and preserve bytes',
     () async {
@@ -155,6 +182,7 @@ void main() {
       final source = ProtectedAudio(_uri, _headers, client: () => failed);
       await expectLater(source.request(), throwsA(_redacted));
       expect(failed.closes, 1);
+      expect(source.issue, PlaybackIssue.connection);
 
       final broken = _Client(
         () => http.StreamedResponse(Stream.error(error), 200),
@@ -163,6 +191,7 @@ void main() {
       final response = await audio.request();
       await expectLater(response.stream.drain<void>(), throwsA(_redacted));
       expect(broken.closes, 1);
+      expect(audio.issue, PlaybackIssue.connection);
     },
   );
 

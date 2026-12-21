@@ -1,10 +1,10 @@
-# 听澜 · OpenM 0.1.6+7 本机交付记录
+# 听澜 · OpenM 0.1.7+8 本机交付记录
 
 2026-12-18 · 调试构建 · 应用 ID：`app.openm.openm`
 
-## 四阶段进度 · 在线续播与播放器
+## 六阶段进度 · 现代播放器
 
-| 阶段 | 0.1.6 已接入 | 还需验证或继续开发 |
+| 阶段 | 0.1.7 已接入 | 还需验证或继续开发 |
 | --- | --- | --- |
 | 1 · 连续播放 | 点歌跨页接播、队列编辑、提前解析、网络重试、在线及离线重复项与随机次序续播 | 真机锁屏、长时间弱网与系统中断 |
 | 2 · 音乐库 | 多服务档案、上次服务恢复、可选记住登录、本机专辑/艺术家、按账号最近播放、搜索历史和歌单内筛选；Navidrome 与 Subsonic 收藏、歌单写入、目录详情和可选曲库索引 | 系统凭据真机读写、不同服务器版本兼容性、大曲库性能 |
@@ -21,13 +21,13 @@
 
 | 文件 | 适用设备 | 使用方式 |
 | --- | --- | --- |
-| `OpenM-0.1.6-android-arm64-debug.apk` | Android 7.0+，ARM64 | 直接在手机上打开 APK 安装，或在已授权的开发设备上用下方命令安装。 |
-| `OpenM-0.1.6-macos-arm64-debug.dmg` | macOS 12+，Apple Silicon | 打开后将「听澜」拖入「应用程序」。与 ZIP 是同一个本机调试版，非公证发行版。 |
-| `OpenM-0.1.6-macos-arm64-debug.zip` | macOS 12+，Apple Silicon | 解压得到 `听澜.app`。本机 ad hoc 签名，未做 Developer ID 签名或公证；其他 Mac 若拒绝打开，可从源码构建。 |
-| `OpenM-0.1.6-ios-arm64-unsigned-debug.zip` | iOS 15+，ARM64 真机 | 内含未签名的 `Runner.app`，不是可安装的 IPA 或模拟器包。请用 Xcode 打开 `ios/Runner.xcworkspace`，选择自己的签名团队、有效的 Bundle ID 和真机后运行。 |
-| `OpenM-0.1.6-ios-simulator-arm64-debug.zip` | Apple Silicon Mac 上的 iOS 模拟器 | 解压到单独目录，将其中的 `Runner.app` 拖入已启动的 iOS 模拟器。不能安装在真机上。 |
+| `OpenM-0.1.7-android-arm64-debug.apk` | Android 7.0+，ARM64 | 直接在手机上打开 APK 安装，或在已授权的开发设备上用下方命令安装。 |
+| `OpenM-0.1.7-macos-arm64-debug.dmg` | macOS 12+，Apple Silicon | 打开后将「听澜」拖入「应用程序」。与 ZIP 是同一个本机调试版，非公证发行版。 |
+| `OpenM-0.1.7-macos-arm64-debug.zip` | macOS 12+，Apple Silicon | 解压得到 `听澜.app`。本机调试签名，未做 Developer ID 签名或公证；其他 Mac 若拒绝打开，可从源码构建。 |
+| `OpenM-0.1.7-ios-arm64-unsigned-debug.zip` | iOS ARM64 真机 | 内含未签名的 `Runner.app`，不是可安装的 IPA。请用 Xcode 打开 `ios/Runner.xcworkspace`，选择自己的签名团队、有效的 Bundle ID 和真机后运行。 |
+| `OpenM-0.1.7-ios-simulator-arm64-debug.zip` | Apple Silicon Mac 上的 iOS 模拟器 | 解压到单独目录，将其中的 `Runner.app` 拖入已启动的 iOS 模拟器。不能安装在真机上。 |
 
-**Mac 升级**：用 ⌘Q 完全退出旧版，再通过 DMG 或 ZIP 安装 0.1.6，打开带有[蓝底音符图标](tinglan-macos-icon.png)的 `听澜.app`。两版沿用同一个应用标识，保留原曲库和歌单。如曾固定旧版，移除旧 Dock 快捷方式，再把新应用拖到 Dock。无需清除系统缓存或删除应用数据。
+**Mac 升级**：用 ⌘Q 完全退出旧版，再通过 DMG 或 ZIP 安装 0.1.7，打开带有[蓝底音符图标](tinglan-macos-icon.png)的 `听澜.app`。两版沿用同一个应用标识，保留原曲库和歌单。无需清除系统缓存或删除应用数据。
 
 在项目根目录执行，五项都应显示 `OK`：
 
@@ -37,8 +37,7 @@ shasum -a 256 -c build/deliverables/SHA256SUMS
 
 如仅拷出了交付目录，进入该目录执行 `sed 's|  build/deliverables/|  |' SHA256SUMS | shasum -a 256 -c -`。安装 Android 调试包：
 
-```sh
-adb install -r build/deliverables/OpenM-0.1.6-android-arm64-debug.apk
+adb install -r build/deliverables/OpenM-0.1.7-android-arm64-debug.apk
 ```
 
 升级要求设备上的旧包与当前包签名一致。如果提示签名冲突，不要直接卸载，卸载会清除应用私有曲库、缓存和歌单。正式发布前需要单独配置发布签名，不能使用调试密钥。
@@ -57,6 +56,7 @@ Meting 保留原有的 Bearer Token 直连方式，不生成 OpenMusic 签名。
 
 ## 听澜界面与曲库更新
 
+- **0.1.7 现代播放器**：加入断点重试、错误分类、离线队列、首页续播、私人音乐库、大曲库游标搜索、批量缓存预算、服务器身份核验、双路交叉淡化、来源音质、ReplayGain、PCM16 WAV 三段均衡器、投放、Android Auto、iOS Widget 与快捷指令。上述功能已通过自动化回归；真实设备、真实外部服务器和平台授权仍按下方清单验收。
 - **0.1.6 在线续播**：服务重新连接后只显示进度，不自动播放。已加载的在线队列、随机顺序、最近 50 首与每音源 12 个搜索词按账号隔离。清空最近播放不清除续播。封面磁盘缓存限制为 64 MiB、512 张。验证同名不同 ID、令牌前缀、重启、跨账号和忘记档案。
 - **0.1.6 播放页**：新增桌面快捷键和应用音量，重新布局封面、进度与歌词。双倍字号下可操作播放、继续播放与历史清空。歌单支持筛选与播放结果，验证重复项排序、筛选后移除正确位置。
 - **首页**：曲库服务的推荐可以先左右浏览再点播。换一批、切换标签与缩放窗口不会替换播放队列。手机保留底部导航和曲库快捷入口，桌面使用侧栏。Meting 点击建议词不自动联网搜索，本地保留手动续播。
@@ -91,7 +91,7 @@ Meting 保留原有的 Bearer Token 直连方式，不生成 OpenMusic 签名。
 - **首屏**：[桌面布局预览](openm-services-desktop.png)由 Flutter Widget 渲染（1024×664），不是系统截屏。[iPhone SE 第三代首屏](openm-services-iphone.png)为 iOS 18.6 模拟器安装听澜版后的冷启动截图，另有[深色模式](openm-iphone-se-dark.png)。两种尺寸下，八个在线入口和本地音乐均可见。
 - **交互**：320×568、2 倍字号下检查五种新增服务的表单；验证 WebDAV 子目录、播放本目录、返回上级和切换服务，以及 Plex 试连、推荐、搜索和播放地址解析。测试覆盖原有的 Meting 鉴权提示和 Navidrome 登录。
 - **网络与凭据**：五种新增服务均用模拟协议响应验证。额外使用本机 Caddy、临时 CA 和模拟 WebDAV 目录，实际经 HTTPS 验证带凭据的 PROPFIND、WAV 分段读取、下载及切换到本地模式后的离线读取。取消 DSM 发现请求后不会继续发送账号与 OTP；切换服务时，迟到的 WebDAV 下载不会被登记或留下临时文件。尚未使用真实账号验证设备播放。
-- **自动化**：Flutter 313 项（含 4 项可选本机 HTTPS 测试）、Rust 5 项通过。Dart 格式、Flutter 静态分析、Rust fmt 和 Clippy 通过。
+- **自动化**：Flutter 464 项（含 4 项可选本机 HTTPS 测试）、Rust 5 项通过。137 个 Dart 文件格式与严格分析、Rust fmt 和 Clippy 通过。
 - **构建**：五个文件的完整性和 SHA-256 通过；Android 调试签名 v2、ZIP 16 KB 对齐通过；macOS 与 iOS 模拟器解压后签名深检通过。两份 iOS 包中主程序、调试动态库与各 framework 的目标平台已逐一核对，真机包未签名。
 
 ## 真机验收清单
@@ -111,4 +111,4 @@ Meting 保留原有的 Bearer Token 直连方式，不生成 OpenMusic 签名。
 13. 用同一服务的两个测试账号分别搜索、播放。切回原账号后确认搜索词和播放历史不混用；重启应显示进度且不出声。点「继续播放」并检查当前曲目、模式、后续切歌。用 Navidrome 或 Subsonic 验证「最近添加」与网页端一致。
 14. Mac 播放时验证空格暂停、⌘ 加方向键切歌和调音量、⌘ + Shift + M 恢复静音前音量。输入带空格的歌名时应能正常输入，不影响音乐。
 
-个人服务器和设备实测、iOS 真机签名及正式发行尚未完成。Windows 和 Linux 仅完成 x64 Rust 类型检查，没有交付整包。
+个人服务器和设备实测、iOS 真机签名及正式发行尚未完成。CarPlay 尚未获得 entitlement，HiCar 资格尚未确认；不能将两者标记为可用。Windows 和 Linux 仅完成 x64 Rust 类型检查，没有交付整包。

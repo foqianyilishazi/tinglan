@@ -59,7 +59,7 @@ class DesktopPlaybackShortcuts extends StatelessWidget {
       if (key != LogicalKeyboardKey.space || keys.isShiftPressed) {
         return KeyEventResult.ignored;
       }
-      if (event is KeyDownEvent) player.toggle();
+      if (event is KeyDownEvent) player.manualToggle();
       return KeyEventResult.handled;
     }
     final audio = player;

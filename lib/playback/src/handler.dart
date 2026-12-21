@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:developer' show Timeline;
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
@@ -9,11 +11,25 @@ import 'package:just_audio/just_audio.dart' hide ShuffleOrder;
 import '../../core/resume.dart';
 import '../../core/song_pages.dart';
 import '../../core/track.dart';
+import '../android_catalog.dart';
 import 'protected_audio.dart';
 import 'shuffle_order.dart';
 import 'upcoming.dart';
+import 'wave_eq.dart';
+part 'crossfade.dart';
 
 enum PlaybackUpdate { state, finished, cleared }
+
+extension PlaybackStatus on Player {
+  Future<void> manualToggle() => this is PlaybackHandler
+      ? (this as PlaybackHandler)._manualToggle()
+      : toggle();
+  bool get buffering =>
+      this is PlaybackHandler &&
+      (this as PlaybackHandler)._state == AudioProcessingState.buffering;
+  PlaybackIssue? get playbackIssue =>
+      this is PlaybackHandler ? (this as PlaybackHandler)._issue : null;
+}
 
 abstract interface class Player implements Listenable {
   List<Track> get tracks;
@@ -68,19 +84,37 @@ abstract interface class VolumePlayer implements Player {
   Future<void> toggleMute();
 }
 
-/// The queue belongs to the handler. Only the selected URI reaches just_audio.
+abstract interface class ReplayGainPlayer implements Player {
+  bool get replayGainEnabled;
+  Future<void> setReplayGainEnabled(bool enabled);
+}
+
+/// Only verified offline runs may share a native playlist. Streams stay isolated.
 final class PlaybackHandler extends BaseAudioHandler
-    with ChangeNotifier
-    implements QueuePlayer, RestorablePlayer, PagedPlayer, VolumePlayer {
+    with ChangeNotifier, AndroidCatalogHandler
+    implements
+        QueuePlayer,
+        RestorablePlayer,
+        PagedPlayer,
+        VolumePlayer,
+        ReplayGainPlayer {
   PlaybackHandler(
     this._audio,
     this._resolve, {
     StreamHeaders? headers,
     this.prepareAhead,
+    this.offlineFile,
+    this.createDeck,
   }) : _headers = headers {
     // just_audio emits synchronously. Calling stop() or pause() inside its
     // completion callback writes to that same stream while it is firing.
     // Leave the dispatch first, and drop events superseded by a user action.
+    _listen();
+    _positions.onListen = _syncTicker;
+    _positions.onCancel = _syncTicker;
+  }
+
+  void _listen() {
     _audio.playerEventStream.listen((event) {
       if (!_attached) return;
       final generation = _generation;
@@ -88,23 +122,120 @@ final class PlaybackHandler extends BaseAudioHandler
         if (generation == _generation) _onEvent(event);
       });
     });
-    _positions.onListen = _syncTicker;
-    _positions.onCancel = _syncTicker;
   }
 
-  final AudioPlayer _audio;
+  AudioPlayer _audio;
+  final AudioPlayer Function()? createDeck;
+  int _seconds = 0;
+  int get crossfade => _seconds;
+  Timer? _mixTimer;
+  AudioPlayer? _incoming;
+  double _blend = 0;
+  Uri? _localUri;
+  WaveEq? _wave;
+  List<int> get bands => _wave?.bands ?? const [0, 0, 0];
+  String? get wavePath {
+    final song = current;
+    if (!_loaded ||
+        song == null ||
+        song.runtimeType != Track ||
+        song.source != MusicSource.local ||
+        _localUri == null ||
+        sleepAfterTrack ||
+        _state != AudioProcessingState.ready) {
+      return null;
+    }
+    return offlineFile?.call(song);
+  }
+
+  Future<void> applyBands(String path, List<int> values) async {
+    if (wavePath != path) return;
+    final generation = _generation, slot = index;
+    final source = await WaveEq.inspect(File(path));
+    if (source == null ||
+        generation != _generation ||
+        slot != index ||
+        wavePath != path) {
+      return;
+    }
+    source.setBands(values);
+    await _load(index, position, playWhenReady: playing, wave: source);
+  }
+
+  void setCrossfade(int seconds) {
+    if (seconds < 0 ||
+        seconds > 10 ||
+        createDeck == null ||
+        _seconds == seconds) {
+      return;
+    }
+    _cancelMix();
+    _seconds = seconds;
+    if (seconds > 0) _endRun();
+    _scheduleMix();
+    notifyListeners();
+  }
+
   double _beforeMute = 1;
+  late double _userVolume = _audio.volume;
+  final _volumeChanges = StreamController<double>.broadcast();
+  bool _replayGainEnabled = false;
+  double _factor = 1;
+  late Future<void> _volumeWrites = Future.value();
+
   @override
-  double get volume => _audio.volume;
+  bool get replayGainEnabled => _replayGainEnabled;
+
   @override
-  Stream<double> get volumeStream => _audio.volumeStream;
+  Future<void> setReplayGainEnabled(bool enabled) async {
+    if (_replayGainEnabled == enabled) return;
+    _replayGainEnabled = enabled;
+    if (enabled) _endRun();
+    final update = _applyGain();
+    _scheduleMix();
+    notifyListeners();
+    await update;
+  }
+
+  Future<void> _applyGain() {
+    final tag = replayGainEnabled ? current?.replayGain : null;
+    var factor = 1.0;
+    if (tag != null) {
+      // Bound boosts even for misleading tags, and respect a reported peak.
+      factor = math.pow(10, math.min(6.0, tag.decibels) / 20).toDouble();
+      if (tag.peak case final peak?) factor = math.min(factor, 1 / peak);
+    }
+    if (factor == _factor) return _volumeWrites;
+    _factor = factor;
+    return _writeVolume();
+  }
+
+  // Serialize native writes so late gain changes can't undo a mute or skip.
+  Future<void> _writeVolume() {
+    final write = _volumeWrites.then((_) async {
+      final level = (volume * _factor).clamp(0.0, 1.0) * _envelope;
+      await Future.wait([
+        _audio.setVolume(level * (1 - _blend)),
+        if (_incoming case final deck?) deck.setVolume(level * _blend),
+      ]);
+    });
+    _volumeWrites = write.catchError((Object _) {});
+    return write;
+  }
+
+  @override
+  double get volume => _userVolume;
+  @override
+  Stream<double> get volumeStream => _volumeChanges.stream;
   @override
   Future<void> setVolume(double value) async {
     if (!value.isFinite) return;
     final level = value.clamp(0.0, 1.0);
     if (level == volume) return;
     if (level == 0 && volume > 0) _beforeMute = volume;
-    await _audio.setVolume(level);
+    _userVolume = level;
+    _volumeChanges.add(level);
+    await _writeVolume();
   }
 
   @override
@@ -114,12 +245,70 @@ final class PlaybackHandler extends BaseAudioHandler
   ProtectedAudio? _protected;
 
   AudioSource _source(Track track, Uri uri) {
-    final headers = _headers?.call(track, uri);
-    if (headers == null || headers.isEmpty) return AudioSource.uri(uri);
+    final headers = _headers?.call(track, uri) ?? const <String, String>{};
+    // Navidrome signs the query rather than sending an Authorization header.
+    final signed =
+        track.source == MusicSource.subsonic && uri.isScheme('https');
+    if (!signed && headers.isEmpty) return AudioSource.uri(uri);
     return _protected = ProtectedAudio(uri, headers);
   }
 
+  final String? Function(Track)? offlineFile;
+  int? _runStart;
+  int _runLength = 0;
+
+  List<AudioSource> _offlineRun(Uri uri) {
+    final path = offlineFile;
+    if (path == null ||
+        _seconds > 0 ||
+        !uri.isScheme('file') ||
+        _tail != null ||
+        repeat == RepeatMode.one ||
+        repeat == RepeatMode.shuffle ||
+        replayGainEnabled ||
+        sleepAfterTrack ||
+        index + 1 >= tracks.length) {
+      return const [];
+    }
+    final sources = <AudioSource>[];
+    for (final song in tracks.skip(index).take(48)) {
+      // Car integrations use session-bound Track subclasses. Always route
+      // those through the catalog resolver at the time of selection.
+      if (song.runtimeType != Track) break;
+      final file = path(song);
+      if (file == null || (sources.isEmpty && Uri.file(file) != uri)) break;
+      sources.add(AudioSource.file(file));
+    }
+    return sources;
+  }
+
+  void _endRun() {
+    _cancelMix();
+    final start = _runStart;
+    if (start == null) return;
+    _runStart = null;
+    final remaining = index - start + 1;
+    if (remaining >= _runLength) return;
+    // Trim future items without stopping the current decoder. If the queue
+    // is still loading, invalidate that load before it can start playing.
+    if (!_loaded || remaining < 1) {
+      unawaited(
+        _load(index, position, playWhenReady: playing, resumeAfterError: true),
+      );
+      return;
+    }
+    unawaited(
+      _guard(() => _audio.removeAudioSourceRange(remaining, _runLength)),
+    );
+  }
+
   void _releaseStream() {
+    _cancelMix();
+    _localUri = null;
+    _wave?.revoke();
+    _wave = null;
+    _cancelFade();
+    _runStart = null;
     _protected?.close();
     _protected = null;
   }
@@ -165,7 +354,8 @@ final class PlaybackHandler extends BaseAudioHandler
   /// Resume only when this handler was playing before the interruption.
   Future<void> onInterruption(AudioInterruptionEvent event) async {
     if (event.begin) {
-      _resumeAfterInterruption = playing;
+      _resumeAfterInterruption = playing && !_fadingOut;
+      if (!playing) _cancelFade();
       if (playing) await _pause();
     } else if (_resumeAfterInterruption) {
       _resumeAfterInterruption = false;
@@ -231,6 +421,7 @@ final class PlaybackHandler extends BaseAudioHandler
     _clearSleep();
     if (current != null) {
       if (afterTrack) {
+        _endRun();
         sleepAfterTrack = true;
         _upcoming.clear();
       } else if (duration != null && duration > Duration.zero) {
@@ -243,11 +434,19 @@ final class PlaybackHandler extends BaseAudioHandler
       }
     }
     _planUpcoming();
+    _scheduleMix();
     notifyListeners();
   }
 
   @override
-  String? error;
+  String? get error => _legacyMessage ?? _issue?.message;
+  PlaybackIssue? _issue;
+  String? _legacyMessage;
+
+  void _clearError() {
+    _issue = null;
+    _legacyMessage = null;
+  }
 
   bool get _loaded => _attached && _state != AudioProcessingState.loading;
 
@@ -300,13 +499,16 @@ final class PlaybackHandler extends BaseAudioHandler
     this.tracks = List.unmodifiable(tracks);
     queue.add([
       for (final track in tracks)
-        MediaItem(
-          id: track.key,
-          title: track.title,
-          artist: track.artist,
-          album: track.album,
-          duration: track.duration,
-        ),
+        if (Platform.isAndroid)
+          androidQueueItem(track)
+        else
+          MediaItem(
+            id: track.key,
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            duration: track.duration,
+          ),
     ]);
   }
 
@@ -315,6 +517,7 @@ final class PlaybackHandler extends BaseAudioHandler
     if (current == null) return start([song], 0);
     final slot = next ? index + 1 : tracks.length;
     _shuffle?.edit((i) => i >= slot ? i + 1 : i, added: [slot], next: next);
+    _endRun();
     _replaceTracks(tracks.toList()..insert(slot, song));
     _publish(itemChanged: true);
   }
@@ -338,6 +541,7 @@ final class PlaybackHandler extends BaseAudioHandler
     final updated = tracks.toList();
     updated.insert(to, updated.removeAt(from));
     _shuffle?.edit(remap);
+    _endRun();
     index = remap(index);
     _replaceTracks(updated);
     _publish(itemChanged: true);
@@ -359,6 +563,7 @@ final class PlaybackHandler extends BaseAudioHandler
         playWhenReady: playing,
       );
     }
+    _endRun();
     _shuffle?.edit(remap);
     index = remap(index);
     _replaceTracks(updated);
@@ -434,9 +639,13 @@ final class PlaybackHandler extends BaseAudioHandler
     int? automaticSkips,
     bool retry = false,
     bool resumeAfterError = false,
+    WaveEq? wave,
   }) async {
     if (index < 0 || index >= tracks.length) return;
     final generation = ++_generation;
+    final clock = const bool.fromEnvironment('OPENM_AUDIO_TIMINGS')
+        ? (Stopwatch()..start())
+        : null;
     _releaseStream();
     final track = tracks[index];
     final prepared = automaticSkips != null ? _upcoming.take(track) : null;
@@ -453,7 +662,7 @@ final class PlaybackHandler extends BaseAudioHandler
     // Playback intent, including while resolving or buffering.
     playing = playWhenReady;
     duration = track.duration;
-    error = null;
+    _clearError();
     _loadingPosition = _resumePosition(initialPosition, track.duration);
     _positions.add(_loadingPosition);
     _publish(itemChanged: true);
@@ -463,18 +672,70 @@ final class PlaybackHandler extends BaseAudioHandler
       if (generation != _generation) return;
       await _audio.stop();
       if (generation != _generation) return;
+      if (replayGainEnabled || _factor != 1) {
+        await _applyGain();
+        if (generation != _generation) return;
+      }
       final cached = prepared == null ? null : await prepared;
       if (generation != _generation) return;
-      final playable = cached ?? await _resolve(track);
+      final playable = wave == null
+          ? cached ?? await _resolve(track)
+          : (uri: wave.file.uri, duration: track.duration);
+      final resolvedUs = clock?.elapsedMicroseconds;
       if (generation != _generation) return;
       _loadingPosition = _resumePosition(_loadingPosition, playable.duration);
       _attached = true;
-      final length = await _audio.setAudioSource(
-        _source(track, playable.uri),
-        initialPosition: _loadingPosition,
-      );
+      _wave = wave;
+      final run = resumeAfterError || retry || wave != null
+          ? const <AudioSource>[]
+          : _offlineRun(playable.uri);
+      _localUri = playable.uri.isScheme('file') ? playable.uri : null;
+      Duration? length;
+      if (run.length > 1) {
+        _runStart = this.index;
+        _runLength = run.length;
+        try {
+          length = await _audio.setAudioSources(
+            run,
+            initialIndex: 0,
+            initialPosition: _loadingPosition,
+          );
+        } catch (_) {
+          if (generation != _generation) return;
+          return _load(
+            this.index,
+            _loadingPosition,
+            playWhenReady: playing,
+            resumeAfterError: true,
+          );
+        }
+      } else {
+        length = await _audio.setAudioSource(
+          wave != null && wave.bands.any((v) => v != 0)
+              ? wave
+              : _source(track, playable.uri),
+          initialPosition: _loadingPosition,
+        );
+      }
       if (generation != _generation) return;
       duration = length ?? playable.duration ?? track.duration;
+      // Decoder readiness is not the first audible sample or a gap measurement.
+      if (clock != null) {
+        Timeline.instantSync(
+          'openm.decoderReady',
+          arguments: {
+            'source': track.source == MusicSource.local
+                ? 'local'
+                : playable.uri.isScheme('file')
+                ? 'cache'
+                : 'network',
+            'automatic': automaticSkips != null,
+            'prepared': cached != null,
+            'resolvedUs': resolvedUs,
+            'readyUs': clock.elapsedMicroseconds,
+          },
+        );
+      }
       // The decoder can report a shorter duration than the saved metadata.
       if (length != null &&
           _loadingPosition > Duration.zero &&
@@ -583,7 +844,7 @@ final class PlaybackHandler extends BaseAudioHandler
     }
     if (automatic || _retryPage) {
       _retryPage = false;
-      error = null;
+      _clearError();
       _state = AudioProcessingState.completed;
       if (playing) {
         await pause();
@@ -599,9 +860,78 @@ final class PlaybackHandler extends BaseAudioHandler
   @override
   Future<void> toggle() => playing ? pause() : play();
 
+  Stream<int?>? get effectSessions =>
+      Platform.isAndroid ? _audio.androidAudioSessionIdStream : null;
+  int? get effectSession =>
+      Platform.isAndroid ? _audio.androidAudioSessionId : null;
+  bool _smooth = false;
+  bool get smooth => _smooth;
+  double _envelope = 1;
+  Object? _fade;
+  bool _fadingOut = false;
+
+  void setSmooth(bool enabled) {
+    if (_smooth == enabled) return;
+    _smooth = enabled;
+    if (!enabled) {
+      if (_fadingOut) unawaited(pause());
+      _cancelFade();
+    }
+    notifyListeners();
+  }
+
+  void _cancelFade() {
+    _fade = null;
+    _fadingOut = false;
+    if (_envelope == 1) return;
+    _envelope = 1;
+    unawaited(_writeVolume().catchError((Object _) {}));
+  }
+
+  Future<void> _manualToggle() async {
+    _cancelMix();
+    if (_fade != null) {
+      final cancelPause = _fadingOut;
+      _cancelFade();
+      if (!cancelPause && playing) await pause();
+      return;
+    }
+    if (!_smooth ||
+        volume == 0 ||
+        !_loaded ||
+        _state != AudioProcessingState.ready) {
+      return toggle();
+    }
+    final token = _fade = Object();
+    final out = _fadingOut = playing;
+    try {
+      if (!out) {
+        _envelope = 0;
+        await _writeVolume();
+        if (_fade != token) return;
+        await play();
+      }
+      for (var step = 1; step <= 8 && _fade == token; step++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        if (_fade != token) return;
+        _envelope = out ? 1 - step / 8 : step / 8;
+        await _writeVolume();
+      }
+    } catch (_) {
+      // A backend without volume control must still honor the command.
+      if (_fade == token && !out && !playing) await play();
+    } finally {
+      if (_fade == token) {
+        if (out) await pause();
+        if (_fade == token) _cancelFade();
+      }
+    }
+  }
+
   @override
   Future<void> play() async {
     _resumeAfterInterruption = false;
+    if (_fadingOut) _cancelFade();
     if (current == null || playing) return;
     if (_retryPage) return _forward();
     if (error != null) return _load(index, _checkpoint, resumeAfterError: true);
@@ -629,7 +959,9 @@ final class PlaybackHandler extends BaseAudioHandler
   }
 
   Future<void> _pause() async {
+    _cancelMix();
     ++_pauseVersion;
+    if (!playing) _cancelFade();
     if (!playing) return;
     playing = false;
     // Invalidate the previous play Future, but not a pending source load.
@@ -638,12 +970,14 @@ final class PlaybackHandler extends BaseAudioHandler
       ++_generation;
       paused = _guard(_audio.pause);
     }
+    _cancelFade();
     _publish();
     await paused;
   }
 
   @override
   Future<void> seek(Duration position) async {
+    _cancelMix();
     if (!_loaded) return;
     final end = duration;
     if (position.isNegative) position = Duration.zero;
@@ -654,6 +988,7 @@ final class PlaybackHandler extends BaseAudioHandler
       _checkpoint = position;
       _upcoming.clear();
       _planUpcoming();
+      _scheduleMix();
       _broadcastState();
     }
   }
@@ -678,6 +1013,19 @@ final class PlaybackHandler extends BaseAudioHandler
       return;
     }
     if (!_loaded) return;
+    final start = _runStart;
+    final offset = playback.currentIndex;
+    var advanced = false;
+    if (start != null && offset != null) {
+      if (offset < 0 || offset >= _runLength || start + offset < index) return;
+      if (start + offset > index) {
+        _cancelFade();
+        onUpdate?.call(PlaybackUpdate.finished);
+        index = start + offset;
+        duration = current!.duration;
+        advanced = true;
+      }
+    }
     _recordPosition();
     final state = switch (playback.processingState) {
       ProcessingState.completed => AudioProcessingState.completed,
@@ -687,6 +1035,7 @@ final class PlaybackHandler extends BaseAudioHandler
       ProcessingState.idle => AudioProcessingState.idle,
     };
     if (state == AudioProcessingState.completed && _state != state && playing) {
+      if (_promote()) return;
       onUpdate?.call(PlaybackUpdate.finished);
       if (sleepAfterTrack) {
         _clearSleep();
@@ -698,7 +1047,7 @@ final class PlaybackHandler extends BaseAudioHandler
       return;
     }
     final length = playback.duration ?? duration;
-    final itemChanged = length != duration;
+    final itemChanged = advanced || length != duration;
     if (state == _state && playing == event.playing && !itemChanged) return;
     _state = state;
     playing = event.playing;
@@ -717,13 +1066,25 @@ final class PlaybackHandler extends BaseAudioHandler
     _attached = false;
     playing = false;
     _state = AudioProcessingState.error;
-    // Native exceptions may contain signed URLs. Only relay plain Chinese text.
-    final message = cause is MusicError ? cause.message.trim() : '';
-    final plainText = RegExp(r'^[\u3400-\u9fffA-Za-z0-9 ，。！？、（）【】；：-]{1,100}$');
-    final chinese = RegExp(r'[\u3400-\u9fff]');
-    error = plainText.hasMatch(message) && chinese.hasMatch(message)
-        ? message
-        : '播放失败，请重试';
+    // Never forward exception text, even if it looks like harmless prose.
+    _issue =
+        (_retryPage ? null : _protected?.issue) ??
+        ProtectedAudio.classify(cause);
+    _legacyMessage = null;
+    if (_issue == PlaybackIssue.unknown && cause is MusicError) {
+      switch (cause.message) {
+        case '暂无音源':
+        case '音源暂不可用':
+          _issue = PlaybackIssue.unavailable;
+          _legacyMessage = cause.message;
+        case '连接超时':
+          _issue = PlaybackIssue.timeout;
+        case '身份验证失败':
+          _issue = PlaybackIssue.access;
+          _legacyMessage = cause.message;
+      }
+    }
+    _releaseStream();
     _audio.stop().ignore();
     _positions.add(_checkpoint);
     _publish();
@@ -760,12 +1121,13 @@ final class PlaybackHandler extends BaseAudioHandler
     index = -1;
     playing = false;
     duration = null;
-    error = null;
+    _clearError();
     queue.add(const []);
     _positions.add(Duration.zero);
     final stopped = _guard(_audio.stop);
     _publish(itemChanged: true);
     await stopped;
+    if (generation == _generation && _factor != 1) await _guard(_applyGain);
     if (generation == _generation) await _guard(_audio.clearAudioSources);
   }
 
@@ -800,6 +1162,7 @@ final class PlaybackHandler extends BaseAudioHandler
   void _setMode(RepeatMode mode) {
     if (mode == repeat) return;
     repeat = mode;
+    if (mode == RepeatMode.one || mode == RepeatMode.shuffle) _endRun();
     _shuffle = mode == RepeatMode.shuffle && current != null
         ? ShuffleOrder(tracks.length, index)
         : null;
@@ -808,6 +1171,7 @@ final class PlaybackHandler extends BaseAudioHandler
 
   void _publish({bool itemChanged = false}) {
     _syncTicker();
+    _scheduleMix();
     _planUpcoming();
     if (itemChanged) {
       mediaItem.add(
@@ -836,6 +1200,10 @@ final class PlaybackHandler extends BaseAudioHandler
           for (var i = 0; i < controls.length - 1; i++) i,
         ],
         systemActions: {
+          if (Platform.isAndroid) ...{
+            MediaAction.playFromMediaId,
+            MediaAction.playFromSearch,
+          },
           if (_loaded) MediaAction.seek,
           if (current != null) ...{
             MediaAction.playPause,

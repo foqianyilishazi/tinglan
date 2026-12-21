@@ -1,7 +1,8 @@
 part of 'now_playing.dart';
 
 class _LyricsStage extends StatelessWidget {
-  const _LyricsStage(this.player, this.gateway, this.lyrics);
+  const _LyricsStage(this.player, this.gateway, this.library, this.lyrics);
+  final Library library;
   final Player player;
   final Gateway gateway;
   final Widget lyrics;
@@ -18,9 +19,9 @@ class _LyricsStage extends StatelessWidget {
             child: Column(
               children: [
                 Expanded(child: lyrics),
-                if (player.error case final String error)
+                if (player.error != null)
                   Text(
-                    error,
+                    _playbackStatus(context, player),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: context.colors.error),
@@ -36,7 +37,12 @@ class _LyricsStage extends StatelessWidget {
                         padding: EdgeInsets.symmetric(
                           vertical: compact ? 6 : 16,
                         ),
-                        child: _Transport(player, gateway, compact: compact),
+                        child: _Transport(
+                          player,
+                          gateway,
+                          library,
+                          compact: compact,
+                        ),
                       ),
                     ],
                   ),

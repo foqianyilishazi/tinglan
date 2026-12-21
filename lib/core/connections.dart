@@ -1,4 +1,8 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+
+import 'package:crypto/crypto.dart';
 
 import 'package:http/http.dart' as http;
 
@@ -15,11 +19,15 @@ import 'subsonic.dart';
 import 'track.dart';
 import 'webdav.dart';
 
+part 'startup_pair.dart';
+
 typedef MusicConnection = ({
   ServiceProfile profile,
   Gateway gateway,
   StartupAccess startup,
 });
+
+enum AddressCheck { verified, differentInstance, differentAccount, unknown }
 
 /// Playback is process-wide. Only the explicitly selected session can resolve
 /// a queue item; probing another address never changes the active resolver.
@@ -34,9 +42,11 @@ class ClientConnections {
   final ServerLogins logins;
   final http.Client Function()? _client;
   MusicConnection? _current;
+  int _loginRevision = 0;
   MusicConnection? get current => _current;
 
   Future<void> forget(ServiceProfile profile) async {
+    _invalidatePair(profile);
     if (profile.rememberLogin) {
       try {
         await logins.delete(profile);
@@ -66,6 +76,7 @@ class ClientConnections {
     final hasLogin = previous?.rememberLogin == true;
     final save =
         remember && (login.username.isNotEmpty || login.secret.isNotEmpty);
+    if (save || forgetPrevious) _invalidatePair(profile);
     try {
       if (save) {
         await logins.write(profile, login);
@@ -81,9 +92,99 @@ class ClientConnections {
     );
   }
 
+  /// Only on explicit request. Compares the two saved logins, not the active
+  /// player or the accounts that most recently used these addresses.
+  Future<AddressCheck> compareSaved(
+    ServiceProfile a,
+    ServiceProfile b, {
+    void Function(bool Function() enable)? onVerified,
+  }) async {
+    final revision = _loginRevision;
+    const unknown = AddressCheck.unknown;
+    if (a.kind != b.kind ||
+        !const {
+          ServiceKind.plex,
+          ServiceKind.jellyfin,
+          ServiceKind.emby,
+        }.contains(a.kind) ||
+        !a.rememberLogin ||
+        !b.rememberLogin) {
+      return unknown;
+    }
+
+    String endpoint(ServiceProfile p) {
+      final root = p.address.replaceFirst(RegExp(r'/+$'), '');
+      return p.kind == ServiceKind.emby
+          ? root.replaceFirst(RegExp(r'/emby$', caseSensitive: false), '')
+          : root;
+    }
+
+    if (endpoint(a) == endpoint(b)) return unknown;
+    bool stored(ServiceProfile p) => library
+        .profilesFor(p.kind)
+        .any((entry) => entry.key == p.key && entry.rememberLogin);
+    try {
+      if (!stored(a) || !stored(b)) return unknown;
+      final left = await _savedIdentity(a);
+      if (left == null || !stored(b)) return unknown;
+      final right = await _savedIdentity(b);
+      if (right == null || !stored(a) || !stored(b)) return unknown;
+      if (left.instance != right.instance) {
+        return AddressCheck.differentInstance;
+      }
+      if (left.account == null || right.account == null) return unknown;
+      if (left.account != right.account) return AddressCheck.differentAccount;
+      if (revision != _loginRevision) return unknown;
+      if (_canPair(a, b)) {
+        final proof = _proof(a, b, left.instance, left.account!);
+        onVerified?.call(() {
+          if (revision != _loginRevision || !stored(a) || !stored(b)) {
+            return false;
+          }
+          library.writePreference(_pairKey, '${a.key}:${b.key}:$proof');
+          ++_loginRevision;
+          return true;
+        });
+      }
+      return AddressCheck.verified;
+    } catch (_) {
+      // Never surface vault errors, response bodies or authentication details.
+      return unknown;
+    }
+  }
+
+  Future<({String instance, String? account})?> _savedIdentity(
+    ServiceProfile profile,
+  ) async {
+    final login = await logins.read(profile);
+    final base = Uri.parse(profile.address);
+    final MusicServer server = profile.kind == ServiceKind.plex
+        ? PlexClient(base: base, token: login.secret, client: _client)
+        : MediaBrowserClient(
+            kind: profile.kind,
+            base: base,
+            username: login.username,
+            password: login.secret,
+            isolatedDevice: true,
+            client: _client,
+          );
+    try {
+      await server.ping();
+      if (server is MediaBrowserClient) return server.authenticatedIdentity;
+      // Plex exposes the machine, but not the authenticated caller's ID.
+      // Neither a matching token nor the owner's name proves that identity.
+      final machine = await (server as PlexClient).machineIdentifier();
+      return machine == null ? null : (instance: machine, account: null);
+    } finally {
+      server.close();
+    }
+  }
+
   Future<Playable> resolve(Track track) async {
     final active = _current;
-    if (active == null) throw const MusicError('请先选择音乐服务');
+    if (active == null) {
+      throw const MusicError('请先选择音乐服务', issue: PlaybackIssue.account);
+    }
     return active.gateway.resolve(track);
   }
 

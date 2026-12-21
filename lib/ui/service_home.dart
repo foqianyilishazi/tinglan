@@ -103,21 +103,20 @@ class _ServiceHomeState extends State<ServiceHome> {
         }
       }
       message = '暂时无法连接上次的服务，请检查网络或登录信息。';
-      final result = await services
-          .probe(
-            profile,
-            username: login.username,
-            secret: login.secret,
-            onStart: (cancel) => _cancelProbe = cancel,
-          )
-          .timeout(limit);
+      final result = await services.probeStartup(
+        profile,
+        login,
+        cancelled: () => !mounted || cancelled(),
+        onStart: (cancel) => _cancelProbe = cancel,
+        limit: limit,
+      );
       if (!mounted || cancelled()) {
         result.gateway.close();
         return;
       }
       _cancelProbe = null;
       services.enter((
-        profile: profile,
+        profile: result.profile,
         gateway: result.gateway,
         startup: access,
       ));

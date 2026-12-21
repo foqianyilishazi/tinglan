@@ -574,17 +574,20 @@ class PlexClient extends EditableLibrary {
   @override
   bool get requiresPlaylistSong => true;
 
-  Future<String> _songUri(String id) async {
-    // Older section responses omit the machine identifier. Only consult the
-    // local /identity endpoint when an action actually needs a server URI.
+  /// Instance only. The server owner is not necessarily the token holder.
+  Future<String?> machineIdentifier() async {
+    if (closed || _libraries.isEmpty) return null;
     if (_machineIdentifier == null) {
       final identity = await _get('identity');
       _machineIdentifier = identity['machineIdentifier'];
     }
     final machine = _machineIdentifier;
-    if (machine is! String ||
-        !_machine.hasMatch(machine) ||
-        !_number.hasMatch(id)) {
+    return machine is String && _machine.hasMatch(machine) ? machine : null;
+  }
+
+  Future<String> _songUri(String id) async {
+    final machine = await machineIdentifier();
+    if (machine == null || !_number.hasMatch(id)) {
       throw const MusicError('未获取到有效的 Plex 服务器或歌曲编号');
     }
     return 'server://$machine/$_plugin/library/metadata/$id';

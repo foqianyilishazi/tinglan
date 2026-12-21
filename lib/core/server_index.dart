@@ -70,6 +70,64 @@ class ServerIndex {
     }
   }
 
+  /// Read only committed metadata. Keyset pagination bounds decoding even for
+  /// a broad rule, without a network fallback or a new scan.
+  Iterable<Track> matching(
+    String profile,
+    MusicServer client,
+    String term,
+  ) sync* {
+    if (_disposed || client.closed || status(profile, client) == null) return;
+    final scope = client.accountScope;
+    var after = -1;
+    while (!_disposed && !client.closed && client.accountScope == scope) {
+      final rows = _db.select(
+        '''SELECT ordinal,payload FROM server_index
+        WHERE profile=? AND account=? AND ordinal>? AND instr(terms,?)>0
+        ORDER BY ordinal LIMIT 100''',
+        [profile, scope, after, term.trim().toLowerCase()],
+      );
+      for (final row in rows) {
+        after = row['ordinal'] as int;
+        final song = Track.fromMap(
+          jsonDecode(row['payload'] as String) as Map<String, dynamic>,
+          source: client.source,
+        );
+        if (client.owns(song)) yield song;
+      }
+      if (rows.length < 100) return;
+    }
+  }
+
+  /// Resolve one bounded batch through the (profile,account,id) primary key.
+  Map<String, Track> byIds(
+    String profile,
+    MusicServer client,
+    List<String> ids,
+  ) {
+    if (ids.isEmpty ||
+        _disposed ||
+        client.closed ||
+        status(profile, client) == null) {
+      return const {};
+    }
+    assert(ids.length <= 100);
+    final rows = _db.select(
+      '''SELECT payload FROM server_index
+      WHERE profile=? AND account=? AND id IN (${List.filled(ids.length, '?').join(',')})''',
+      [profile, client.accountScope, ...ids],
+    );
+    final songs = <String, Track>{};
+    for (final row in rows) {
+      final song = Track.fromMap(
+        jsonDecode(row['payload'] as String) as Map<String, dynamic>,
+        source: client.source,
+      );
+      if (client.owns(song)) songs[song.key] = song;
+    }
+    return songs;
+  }
+
   SongPages browse(String profile, MusicServer client, {String query = ''}) {
     final scope = client.accountScope;
     final key = (profile, scope);
@@ -80,9 +138,9 @@ class ServerIndex {
       }
       final term = query.trim().toLowerCase();
       final rows = _db.select(
-        '''SELECT payload FROM server_index WHERE profile=? AND account=?
-        AND instr(terms,?) > 0 ORDER BY ordinal LIMIT 101 OFFSET ?''',
-        [profile, scope, term, offset],
+        '''SELECT ordinal,payload FROM server_index WHERE profile=? AND account=?
+        AND ordinal>=? AND instr(terms,?) > 0 ORDER BY ordinal LIMIT 101''',
+        [profile, scope, offset, term],
       );
       final songs = [
         for (final row in rows.take(100))
@@ -94,7 +152,7 @@ class ServerIndex {
       if (!songs.every(client.owns)) throw const MusicError('该索引不属于当前连接，请重新同步');
       return (
         songs: songs,
-        nextOffset: offset + songs.length,
+        nextOffset: rows.length > 100 ? rows[100]['ordinal'] as int : offset,
         hasMore: rows.length > 100,
       );
     }, query: query);

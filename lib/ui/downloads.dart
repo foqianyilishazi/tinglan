@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/downloads.dart';
 import '../core/gateway.dart';
 import '../core/library.dart';
+import '../core/offline_cache.dart';
 import '../core/track.dart';
 import '../playback/player.dart';
 import 'style.dart';
@@ -22,11 +23,7 @@ class DownloadsPage extends StatelessWidget {
 
   Future<void> _retry(BuildContext context, Track track) async {
     try {
-      await library.startDownload(
-        track,
-        (path, onProgress, token) =>
-            gateway.download(track, path, onProgress: onProgress, token: token),
-      );
+      await OfflineCache.of(library).download(gateway, track);
       if (context.mounted) notice(context, '已缓存「${track.title}」');
     } catch (error) {
       if (context.mounted) {
@@ -90,7 +87,9 @@ class DownloadsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cache = OfflineCache.of(library);
     final listenable = Listenable.merge([
+      cache,
       library,
       library.downloadProgress,
       player,
@@ -126,6 +125,47 @@ class DownloadsPage extends StatelessWidget {
                 cacheBytes: bytes,
                 activeCount: active,
               ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text('缓存预算 ${formatBytes(cache.budget)}'),
+                subtitle: Text(
+                  bytes >= cache.budget
+                      ? '预算已用完，不会自动删除缓存'
+                      : '剩余 ${formatBytes(cache.budget - bytes)}',
+                ),
+                trailing: PopupMenuButton<int>(
+                  enabled: !cache.running && active == 0,
+                  tooltip: '调整缓存预算',
+                  icon: const Icon(Icons.tune_rounded),
+                  onSelected: (value) {
+                    try {
+                      cache.setBudget(value);
+                    } catch (e) {
+                      notice(context, e is MusicError ? e.message : '预算保存失败');
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    for (final mb in [256, 512, 1024, 2048, 5120, 10240, 51200])
+                      CheckedPopupMenuItem(
+                        value: mb << 20,
+                        checked: cache.budget == mb << 20,
+                        child: Text(formatBytes(mb << 20)),
+                      ),
+                  ],
+                ),
+              ),
+              if (cache.status case final String status)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(status),
+                  trailing: cache.running
+                      ? IconButton(
+                          tooltip: '取消批量缓存',
+                          onPressed: cache.cancel,
+                          icon: const Icon(Icons.stop_circle_outlined),
+                        )
+                      : null,
+                ),
               if (tasks.isEmpty && cached.isEmpty) ...[
                 const SizedBox(height: 56),
                 Icon(
@@ -161,7 +201,10 @@ class DownloadsPage extends StatelessWidget {
                   _TaskTile(
                     task: task,
                     canRetry: gateway.canAccess(task.track),
-                    onCancel: () => library.cancelDownload(task.track),
+                    onCancel: () {
+                      library.cancelDownload(task.track);
+                      notice(context, '正在取消下载「${task.track.title}」');
+                    },
                     onDismiss: () => library.dismissDownload(task.track),
                     onRetry: () => _retry(context, task.track),
                   ),

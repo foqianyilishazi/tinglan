@@ -300,6 +300,23 @@ void main() {
     );
   });
 
+  test('首页歌单只保留当前账号最近三项，重开去重、改名、删除及清空', () {
+    final h = db.openHistory('one', (_) => true);
+    for (final id in ['a', 'b', 'c', 'd', 'b']) {
+      h.markList(id, '通勤$id');
+    }
+    h.markList('https://example.com/?token=x', '错误地址');
+    h.markList('x', 'https://private.example');
+    final fresh = db.openHistory('one', (_) => true);
+    expect(fresh.recentLists.map((e) => e.id), ['b', 'd', 'c']);
+    expect(db.openHistory('two', (_) => true).recentLists, isEmpty);
+    fresh.updateList('d', name: '回家');
+    fresh.updateList('b');
+    expect(fresh.recentLists.first.name, '回家');
+    fresh.clearRecent();
+    expect(db.openHistory('one', (_) => true).recentLists, isEmpty);
+  });
+
   test('损坏的可选历史或路径不会让首页崩溃或恢复外部文件', () {
     final raw = sqlite3.open('${home.path}/library.sqlite');
     addTearDown(raw.dispose);

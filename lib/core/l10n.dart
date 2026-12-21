@@ -63,7 +63,240 @@ class AppStrings {
     _Lang.ja => ja,
   };
 
+  String qualitySource(MusicSource? source) {
+    if (source == null) {
+      return _t(
+        zhHans: '暂无播放',
+        zhHant: '暫無播放',
+        en: 'Nothing playing',
+        ja: '再生中の曲はありません',
+      );
+    }
+    final label = source == MusicSource.local
+        ? _t(zhHans: '本地', zhHant: '本機', en: 'Local', ja: 'ローカル')
+        : source.label;
+    return _t(
+      zhHans: '音源 · $label',
+      zhHant: '音源 · $label',
+      en: 'Source · $label',
+      ja: '音源 · $label',
+    );
+  }
+
+  String get qualityUnknown => _t(
+    zhHans: '暂无音质信息',
+    zhHant: '暫無音質資訊',
+    en: 'Quality unknown',
+    ja: '音質情報なし',
+  );
+  String get qualityNote => _t(
+    zhHans: '仅显示来源信息，不代表设备输出',
+    zhHant: '僅顯示來源資訊，不代表裝置輸出',
+    en: 'Source information only, not device output',
+    ja: '音源の情報です。機器の出力とは異なります',
+  );
+  String gainTag(ReplayGain? value) {
+    if (value == null) {
+      return _t(
+        zhHans: '本曲无增益标签，不调整音量',
+        zhHant: '本曲無增益標籤，不調整音量',
+        en: 'No gain tag. Volume stays unchanged.',
+        ja: 'ゲイン情報がないため音量は変更されません',
+      );
+    }
+    final track = value.trackGain != null;
+    final name = _t(
+      zhHans: track ? '单曲标签：' : '专辑标签：',
+      zhHant: track ? '單曲標籤：' : '專輯標籤：',
+      en: track ? 'Track gain: ' : 'Album gain: ',
+      ja: track ? '曲のゲイン：' : 'アルバムのゲイン：',
+    );
+    return '$name${value.decibels.toStringAsFixed(2)} dB';
+  }
+
+  String get smoothToggle => _t(
+    zhHans: '播放与暂停渐变',
+    zhHant: '播放與暫停漸變',
+    en: 'Fade on play and pause',
+    ja: '再生・一時停止時のフェード',
+  );
+  String get smoothNote => _t(
+    zhHans: '仅本次使用，手动暂停和继续时生效，不改变曲间衔接',
+    zhHant: '僅本次使用，手動暫停和繼續時生效，不改變曲間銜接',
+    en: 'This session only. Manual controls only, without changing track transitions.',
+    ja: '今回の手動操作のみ。曲間のつながりは変わりません',
+  );
+  String get crossfade =>
+      _t(zhHans: '曲间交叉淡化', zhHant: '曲間交叉淡化', en: 'Crossfade', ja: 'クロスフェード');
+  String get mixNote => _t(
+    zhHans: '本次顺序播放的本机与缓存歌曲，关闭 ReplayGain 后生效。0 秒关闭。',
+    zhHant: '本次順序播放的本機與快取歌曲，關閉 ReplayGain 後生效。0 秒關閉。',
+    en: 'Local and cached tracks in sequence this session, with ReplayGain off. Set to 0 to disable.',
+    ja: '今回のローカル・キャッシュ曲の順次再生のみ。ReplayGain はオフに。0 秒で無効。',
+  );
+  String get wavEq => _t(
+    zhHans: '均衡器 · 仅当前 WAV',
+    zhHant: '等化器 · 僅目前 WAV',
+    en: 'Equalizer · Current WAV only',
+    ja: 'イコライザー · 現在の WAV のみ',
+  );
+  List<String> get eqBands => [
+    _t(zhHans: '低频', zhHant: '低頻', en: 'Low', ja: '低音域'),
+    _t(zhHans: '中频', zhHant: '中頻', en: 'Mid', ja: '中音域'),
+    _t(zhHans: '高频', zhHant: '高頻', en: 'High', ja: '高音域'),
+  ];
+  String get applyEq => _t(
+    zhHans: '应用并重载',
+    zhHant: '套用並重新載入',
+    en: 'Apply and reload',
+    ja: '適用して再読み込み',
+  );
+  String get systemEq => _t(
+    zhHans: '系统均衡器',
+    zhHant: '系統等化器',
+    en: 'System equalizer',
+    ja: 'システムイコライザー',
+  );
+  String get eqUnavailable => _t(
+    zhHans: '当前无法打开系统均衡器',
+    zhHant: '目前無法開啟系統等化器',
+    en: 'System equalizer unavailable',
+    ja: 'システムイコライザーを開けません',
+  );
+
+  String get gainFailed => _t(
+    zhHans: '调整播放增益失败',
+    zhHant: '調整播放增益失敗',
+    en: 'Could not adjust gain',
+    ja: 'ゲインを変更できませんでした',
+  );
+
+  String get frequentMix =>
+      _t(zhHans: '最近常听', zhHant: '最近常聽', en: 'On repeat', ja: '最近よく聴く曲');
+  String get rediscoverMix =>
+      _t(zhHans: '重温旧爱', zhHant: '重溫舊愛', en: 'Rediscover', ja: '久しぶりの曲');
+  String get offlineMix =>
+      _t(zhHans: '离线可听', zhHant: '離線可聽', en: 'Offline mix', ja: 'オフライン再生');
+
   // App & Navigation
+  String get recentPlaylists => _t(
+    zhHans: '最近歌单',
+    zhHant: '最近歌單',
+    en: 'Recent playlists',
+    ja: '最近のプレイリスト',
+  );
+  String get recentlyAdded =>
+      _t(zhHans: '最近添加', zhHant: '最近加入', en: 'Recently added', ja: '最近追加した項目');
+  String playSelection(String title) => _t(
+    zhHans: '播放$title',
+    zhHant: '播放$title',
+    en: 'Play $title',
+    ja: '$titleを再生',
+  );
+  String get selectionFailed => _t(
+    zhHans: '暂时无法加载歌曲，请稍后重试',
+    zhHant: '暫時無法載入歌曲，請稍後重試',
+    en: 'Could not load tracks. Try again later.',
+    ja: '曲を読み込めません。後でもう一度お試しください',
+  );
+  String get emptySelection => _t(
+    zhHans: '暂无可播放的歌曲',
+    zhHant: '暫無可播放的歌曲',
+    en: 'No playable tracks',
+    ja: '再生できる曲がありません',
+  );
+  String get lastPlayed =>
+      _t(zhHans: '上次播放', zhHant: '上次播放', en: 'Last played', ja: '前回の曲');
+  String get continuePlayback =>
+      _t(zhHans: '继续播放', zhHant: '繼續播放', en: 'Resume', ja: '再生を再開');
+  String savedQueue(bool online, int count, String? time) => [
+    if (time != null)
+      _t(
+        zhHans: '听到 $time',
+        zhHant: '聽到 $time',
+        en: 'At $time',
+        ja: '$time まで再生',
+      ),
+    _t(
+      zhHans: '${online ? '在线' : '离线'}队列 $count 首',
+      zhHant: '${online ? '線上' : '離線'}佇列 $count 首',
+      en: '${online ? 'Online' : 'Offline'} queue: $count ${count == 1 ? 'track' : 'tracks'}',
+      ja: '${online ? 'オンライン' : 'オフライン'}キュー $count 曲',
+    ),
+  ].join(' · ');
+
+  String get offlineOnly =>
+      _t(zhHans: '仅看离线歌曲', zhHant: '僅看離線歌曲', en: 'Offline only', ja: 'オフラインのみ');
+  String get noOfflineSongs => _t(
+    zhHans: '当前队列没有可离线播放的歌曲',
+    zhHant: '目前佇列沒有可離線播放的歌曲',
+    en: 'No offline tracks in this queue.',
+    ja: 'このキューにオフラインの曲はありません',
+  );
+  String get offlineFileGone => _t(
+    zhHans: '文件已移除，请重新下载或导入',
+    zhHant: '檔案已移除，請重新下載或匯入',
+    en: 'File missing. Download or import it again.',
+    ja: 'ファイルがありません。再ダウンロードまたは再インポートしてください',
+  );
+  String get retryPlayback =>
+      _t(zhHans: '重试', zhHant: '重試', en: 'Retry', ja: '再試行');
+  String get loadingAudio =>
+      _t(zhHans: '加载中…', zhHant: '載入中…', en: 'Loading…', ja: '読み込み中…');
+  String get bufferingAudio =>
+      _t(zhHans: '缓冲中…', zhHant: '緩衝中…', en: 'Buffering…', ja: 'バッファリング中…');
+
+  String playbackHint(PlaybackIssue issue) => switch (issue) {
+    PlaybackIssue.connection => _t(
+      zhHans: issue.message,
+      zhHant: '連線失敗，請檢查網路或伺服器',
+      en: 'Check your network or server and retry.',
+      ja: 'ネットワークやサーバーを確認してください',
+    ),
+    PlaybackIssue.timeout => _t(
+      zhHans: '连接超时，请重试',
+      zhHant: '連線逾時，請重試',
+      en: 'Connection timed out. Retry.',
+      ja: 'タイムアウトしました。再試行してください',
+    ),
+    PlaybackIssue.access => _t(
+      zhHans: issue.message,
+      zhHant: '無播放權限，請檢查帳號授權',
+      en: 'Check your account’s playback permissions.',
+      ja: 'アカウントの再生権限を確認してください',
+    ),
+    PlaybackIssue.account => _t(
+      zhHans: issue.message,
+      zhHant: '請連線至這首歌所屬的音樂服務',
+      en: 'Connect to this track’s music service.',
+      ja: 'この曲の音楽サービスに接続してください',
+    ),
+    PlaybackIssue.missing => _t(
+      zhHans: issue.message,
+      zhHant: '找不到檔案，請重新匯入',
+      en: 'File missing. Import it again.',
+      ja: 'ファイルがありません。再インポートしてください',
+    ),
+    PlaybackIssue.unavailable => _t(
+      zhHans: '音源暂不可用，请换一首',
+      zhHant: '音源暫時無法使用，請換一首',
+      en: 'Track unavailable. Try another song.',
+      ja: '再生できません。別の曲を選んでください',
+    ),
+    PlaybackIssue.server => _t(
+      zhHans: issue.message,
+      zhHant: '服務忙碌，請稍後重試',
+      en: 'Service unavailable. Retry later.',
+      ja: 'サービスを利用できません。後で再試行してください',
+    ),
+    PlaybackIssue.unknown => _t(
+      zhHans: issue.message,
+      zhHant: '播放失敗，請重試',
+      en: 'Playback failed. Retry.',
+      ja: '再生に失敗しました。再試行してください',
+    ),
+  };
+
   String get appName => _t(zhHans: '听澜', zhHant: '聽瀾', en: 'Tinglan', ja: '聴瀾');
   String get tabHome => _t(zhHans: '首页', zhHant: '首頁', en: 'Home', ja: 'ホーム');
   String get tabSearch =>

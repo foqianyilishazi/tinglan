@@ -197,7 +197,12 @@ class DesktopPanels extends ChangeNotifier {
     final title = track?.title ?? '听澜';
     final artist = track == null
         ? '暂无正在播放的歌曲'
-        : (_player.error ?? (_player.busy ? '加载中…' : track.artist));
+        : (_player.error ??
+              (_player.buffering
+                  ? '缓冲中…'
+                  : _player.busy
+                  ? '加载中…'
+                  : track.artist));
     final playing = hasTrack && _player.playing;
     final canPrev = hasTrack && _canSkip(-1);
     final canNext = hasTrack && _canSkip(1);
@@ -387,7 +392,7 @@ class DesktopPanels extends ChangeNotifier {
     final action = args is Map ? args['action'] : null;
     switch (action) {
       case 'toggle':
-        if (_player.current != null) unawaited(_player.toggle());
+        if (_player.current != null) unawaited(_player.manualToggle());
       case 'previous':
         if (_canSkip(-1)) unawaited(_player.skipToPrevious());
       case 'next':

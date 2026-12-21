@@ -1,0 +1,16 @@
+<resources>
+    <string name="quick_title">听澜 · 快捷播放</string>
+    <string name="quick_recent">播放最近</string>
+    <string name="quick_favorites">播放收藏</string>
+    <string name="quick_offline">播放离线</string>
+    <string name="quick_pause">暂停</string>
+    <string name="quick_unavailable">请先在听澜选择服务并确认有可用离线歌曲</string>
+    <style name="QuickControl">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:gravity">center</item>
+        <item name="android:textColor">#F7EFE3</item>
+        <item name="android:textSize">14sp</item>
+    </style>
+</resources>

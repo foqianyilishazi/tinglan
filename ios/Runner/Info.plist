@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>连接你选择的局域网音乐服务和 NAS，浏览并播放音乐。</string>
+	<string>连接你选择的音乐服务和 NAS，查找局域网音箱，并向你选择的设备投放当前离线歌曲。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

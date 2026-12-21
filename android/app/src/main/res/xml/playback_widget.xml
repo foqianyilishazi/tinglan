@@ -1,0 +1,4 @@
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="250dp" android:minHeight="48dp"
+    android:initialLayout="@layout/playback_widget" android:resizeMode="horizontal"
+    android:updatePeriodMillis="0" android:widgetCategory="home_screen" />

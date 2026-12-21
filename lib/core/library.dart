@@ -9,6 +9,9 @@ import 'package:sqlite3/sqlite3.dart';
 
 import 'artwork_cache.dart';
 import 'downloads.dart';
+import 'gateway.dart';
+import 'music_server.dart';
+import 'play_counts.dart';
 import 'online_history.dart';
 import 'native.dart';
 import 'playlist_order.dart';
@@ -16,6 +19,8 @@ import 'resume.dart';
 import 'service.dart';
 import 'server_index.dart';
 import 'track.dart';
+
+part 'private_collection.dart';
 
 const audioExtensions = [
   'mp3',
@@ -91,12 +96,34 @@ class Library extends ChangeNotifier {
     );
     _db.execute('''CREATE TABLE IF NOT EXISTS service_scopes(
         scope TEXT PRIMARY KEY, profile TEXT NOT NULL)''');
+    PlayCounts.init(_db);
     _reload();
   }
 
   final ArtworkCache artworkCache;
   OnlineHistory openHistory(String scope, bool Function(Track) owns) =>
       OnlineHistory(_db, scope, owns, notifyListeners);
+
+  PrivateCollection collection(Gateway gateway, ServiceProfile? service) =>
+      PrivateCollection._(this, gateway, service);
+
+  ({List<Track> frequent, List<Track> unplayed}) personalized(
+    Gateway gateway,
+    ServiceProfile? service, {
+    int limit = 12,
+  }) {
+    final view = collection(gateway, service);
+    return (
+      frequent: view.select(
+        const SongRule(state: PlayFilter.frequent),
+        limit: limit,
+      ),
+      unplayed: view.select(
+        const SongRule(state: PlayFilter.unplayed),
+        limit: limit,
+      ),
+    );
+  }
 
   final Directory _media;
   final Directory _cache;
@@ -275,6 +302,7 @@ class Library extends ChangeNotifier {
     for (final row in scopes) {
       final scope = row['scope'] as String;
       artworkCache.clearScope(scope);
+      PlayCounts.clear(_db, scope);
       _db.execute('DELETE FROM settings WHERE instr(name,?)=1', [
         'history.$scope.',
       ]);
@@ -519,7 +547,9 @@ class Library extends ChangeNotifier {
 
   void markPlayed(Track track) {
     final copy = _byKey[track.key];
-    if (copy == null || recent?.key == copy.key) return;
+    if (copy == null) return;
+    PlayCounts.record(_db, PlayCounts.device, copy.key);
+    if (recent?.key == copy.key) return notifyListeners();
     _db.execute('INSERT OR REPLACE INTO recent_plays(trackKey) VALUES(?)', [
       copy.key,
     ]);
@@ -536,7 +566,9 @@ class Library extends ChangeNotifier {
     // new index, so they will not repopulate it on the next launch.
     _db.execute('''UPDATE tracks SET played=0 WHERE played>0;
       DELETE FROM recent_plays''');
+    PlayCounts.clear(_db, PlayCounts.device);
     _recentTracks = const [];
+    writePreference('recentLists', null);
     notifyListeners();
   }
 
@@ -811,6 +843,31 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
+  List<int> get _recentListIds => (readPreference('recentLists') ?? '')
+      .split(',')
+      .take(3)
+      .map(int.tryParse)
+      .whereType<int>()
+      .toList();
+
+  List<({int id, String name})> get recentLists => [
+    for (final id in _recentListIds)
+      if (_db.select(
+            'SELECT name FROM playlists WHERE id=? AND EXISTS (SELECT 1 FROM playlist_tracks WHERE playlistId=?)',
+            [id, id],
+          ).firstOrNull
+          case final row?)
+        (id: id, name: row['name'] as String),
+  ];
+
+  void markList(int id) {
+    writePreference(
+      'recentLists',
+      [id, ..._recentListIds.where((e) => e != id).take(2)].join(','),
+    );
+    notifyListeners();
+  }
+
   List<Playlist> get playlists => _db
       .select(
         '''SELECT p.id, p.name, COUNT(pt.trackId) AS count FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlistId=p.id GROUP BY p.id ORDER BY p.id DESC''',
@@ -840,6 +897,10 @@ class Library extends ChangeNotifier {
   }
 
   void deletePlaylist(int id) {
+    writePreference(
+      'recentLists',
+      _recentListIds.where((e) => e != id).join(','),
+    );
     _db.execute('DELETE FROM playlist_tracks WHERE playlistId=?', [id]);
     _db.execute('DELETE FROM playlists WHERE id=?', [id]);
     _db.execute('DELETE FROM settings WHERE name=?', ['playlist.order.$id']);

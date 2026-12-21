@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
@@ -22,6 +23,15 @@ class ProtectedAudio extends StreamAudioSource {
   Map<String, String> _headers;
   final http.Client Function() _client;
   final _pending = <http.Client>{};
+  PlaybackIssue? _issue;
+  PlaybackIssue? get issue => _issue;
+
+  static PlaybackIssue classify(Object? cause) => switch (cause) {
+    TimeoutException() => PlaybackIssue.timeout,
+    SocketException() || http.ClientException() => PlaybackIssue.connection,
+    MusicError(:final issue) => issue ?? PlaybackIssue.unknown,
+    _ => PlaybackIssue.unknown,
+  };
 
   // just_audio may keep an old source registered until the player is disposed.
   void close() {
@@ -66,7 +76,12 @@ class ProtectedAudio extends StreamAudioSource {
           type.startsWith('text/') ||
           type.contains('json') ||
           type.contains('xml')) {
-        throw const MusicError('服务未返回可播放的音频');
+        throw MusicError(
+          '服务未返回可播放的音频',
+          issue:
+              PlaybackIssue.httpStatus(response.statusCode) ??
+              PlaybackIssue.unavailable,
+        );
       }
       int? offset, total;
       var length = response.contentLength;
@@ -88,6 +103,7 @@ class ProtectedAudio extends StreamAudioSource {
         }
         length = size;
       }
+      _issue = null;
       return StreamAudioResponse(
         sourceLength: total,
         contentLength: length,
@@ -98,7 +114,8 @@ class ProtectedAudio extends StreamAudioSource {
         contentType: type,
         stream: _read(response.stream, client),
       );
-    } catch (_) {
+    } catch (e) {
+      if (_uri != null) _issue = classify(e);
       _finish(client);
       // Do not let just_audio log transport exceptions containing signed URLs.
       throw const MusicError('无法读取音乐服务的音频');
@@ -111,8 +128,11 @@ class ProtectedAudio extends StreamAudioSource {
         if (_uri == null) break;
         yield bytes;
       }
-    } catch (_) {
-      if (_uri != null) throw const MusicError('音频连接中断');
+    } catch (e) {
+      if (_uri != null) {
+        _issue = classify(e);
+        throw const MusicError('音频连接中断');
+      }
     } finally {
       _finish(client);
     }

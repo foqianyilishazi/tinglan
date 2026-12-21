@@ -1,0 +1,8 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="#22393D" android:orientation="horizontal">
+    <TextView style="@style/QuickControl" android:id="@+id/quick_recent" android:text="@string/quick_recent" />
+    <TextView style="@style/QuickControl" android:id="@+id/quick_favorites" android:text="@string/quick_favorites" />
+    <TextView style="@style/QuickControl" android:id="@+id/quick_offline" android:text="@string/quick_offline" />
+    <TextView style="@style/QuickControl" android:id="@+id/quick_pause" android:text="@string/quick_pause" />
+</LinearLayout>

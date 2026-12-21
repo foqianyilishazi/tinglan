@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../core/downloads.dart';
+import '../core/offline_cache.dart';
 import '../core/gateway.dart';
 import '../core/library.dart';
 import '../core/track.dart';
@@ -440,15 +442,7 @@ class SongMenu extends StatelessWidget {
         case 'add':
           await _add(context);
         case 'download':
-          await library.startDownload(
-            song,
-            (path, onProgress, token) => gateway!.download(
-              song,
-              path,
-              onProgress: onProgress,
-              token: token,
-            ),
-          );
+          await OfflineCache.of(library).download(gateway!, song);
           if (context.mounted) notice(context, '已缓存「${song.title}」');
         case 'download-cancel':
           library.cancelDownload(song);
@@ -559,11 +553,15 @@ class Playlists extends StatelessWidget {
           leading: Sleeve('playlist:${list.id}'),
           title: Text(list.name, maxLines: 1, overflow: TextOverflow.ellipsis),
           subtitle: Text('${list.count} 首'),
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => _PlaylistPage(library, player, list.id, gateway),
-            ),
-          ),
+          onTap: () {
+            if (list.count > 0) library.markList(list.id);
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) =>
+                    _PlaylistPage(library, player, list.id, gateway),
+              ),
+            );
+          },
           trailing: PopupMenuButton<String>(
             tooltip: '歌单选项',
             onSelected: (value) => value == 'rename'
@@ -597,7 +595,14 @@ class _PlaylistPage extends StatelessWidget {
       final order = library.playlistOrder(id);
       final songs = order.apply(library.playlistTracks(id));
       return Scaffold(
-        appBar: AppBar(title: Text(playlist?.name ?? '歌单')),
+        appBar: AppBar(
+          title: Text(playlist?.name ?? '歌单'),
+          actions: [
+            if (gateway != null &&
+                songs.any((s) => s.source != MusicSource.local))
+              BatchCacheButton(library, gateway!, songs, '歌单'),
+          ],
+        ),
         body: SafeArea(
           child: Align(
             alignment: Alignment.topCenter,
@@ -657,4 +662,64 @@ class Favorite extends StatelessWidget {
       ),
     );
   }
+}
+
+class BatchCacheButton extends StatelessWidget {
+  const BatchCacheButton(
+    this.library,
+    this.gateway,
+    this.songs,
+    this.kind, {
+    super.key,
+  });
+  final Library library;
+  final Gateway gateway;
+  final List<Track> songs;
+  final String kind;
+
+  Future<void> _confirm(BuildContext context) async {
+    final cache = OfflineCache.of(library);
+    try {
+      if (cache.running) throw const MusicError('已有批量缓存任务，请在下载管理中查看');
+      final queue = cache.candidates(gateway, songs);
+      if (queue.isEmpty) throw const MusicError('没有可下载的歌曲，请检查缓存和当前账号');
+      final room = cache.budget - library.cacheBytes;
+      if (room <= 0) throw const MusicError('缓存预算已用完，请在下载管理中调整');
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: Text('缓存$kind'),
+          content: Text(
+            '仅处理$kind已加载的 ${songs.length} 首歌曲（含筛选隐藏项）。去重并跳过本地、已缓存、下载中和非当前账号的歌曲后，将下载 ${queue.length} 首。\n\n预算剩余 ${formatBytes(room)}，空间不足时停止，不自动删除。可在下载管理查看或取消。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('开始缓存'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !context.mounted) return;
+      notice(context, '已开始批量缓存，可在下载管理中取消');
+      final result = await cache.run(gateway, queue);
+      if (context.mounted) notice(context, result);
+    } catch (error) {
+      if (context.mounted) {
+        notice(context, error is MusicError ? error.message : '批量缓存失败，请稍后重试');
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: '缓存$kind',
+    onPressed: () => _confirm(context),
+    icon: const Icon(Icons.download_for_offline_outlined),
+  );
 }

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:openm/core/app_preferences.dart';
 import 'package:openm/core/connections.dart';
 import 'package:openm/core/gateway.dart';
 import 'package:openm/core/server_logins.dart';
@@ -157,6 +158,7 @@ void main() {
     WidgetTester tester, {
     Size size = const Size(390, 844),
     bool seed = false,
+    AppPreferences? preferences,
   }) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     tester.view.devicePixelRatio = 1;
@@ -173,6 +175,7 @@ void main() {
     }
     await tester.pumpWidget(
       OpenM(
+        preferences: preferences,
         home: Shell(library: library, gateway: gateway, player: player),
       ),
     );
@@ -1192,6 +1195,18 @@ void main() {
       tester,
       (uri) {
         requests.add(uri.pathSegments.last);
+        if (uri.pathSegments.last == 'getAlbum.view') {
+          expect(uri.queryParameters['id'], 'latest');
+          return {
+            'album': {
+              'id': 'latest',
+              'name': '最新专辑',
+              'song': [
+                {'id': 'song', 'title': '新曲'},
+              ],
+            },
+          };
+        }
         expect(uri.queryParameters['type'], 'newest');
         return {
           'albumList2': {
@@ -1220,6 +1235,53 @@ void main() {
     expectRecommendation('随机试听');
     expect(recommendations, 1);
     expect(player.current, isNull);
+    expect(requests, ['getAlbumList2.view']);
+    await tap(tester, find.text('最新专辑'));
+    expect(requests, ['getAlbumList2.view', 'getAlbum.view']);
+    expect(player.current?.title, '新曲');
+  });
+
+  testWidgets('Navidrome 首页歌单取消后不抢播，再点按排序保留重复项', (tester) async {
+    final pending = Completer<void>();
+    var reads = 0;
+    final services = await connectNavidrome(tester, (uri) async {
+      final list = {'id': 'p', 'name': '晨间通勤', 'songCount': 3};
+      if (uri.pathSegments.last == 'getPlaylists.view') {
+        return {
+          'playlists': {
+            'playlist': [list],
+          },
+        };
+      }
+      expect(uri.pathSegments.last, 'getPlaylist.view');
+      if (++reads == 2) await pending.future;
+      return {
+        'playlist': {
+          ...list,
+          'entry': [
+            for (final title in ['B', 'A', 'B']) {'id': title, 'title': title},
+          ],
+        },
+      };
+    });
+    expect(find.text('最近歌单'), findsNothing);
+    await tap(tester, find.text('播放列表'));
+    await tap(tester, find.text('晨间通勤'));
+    await tap(tester, find.byTooltip('歌单排序'));
+    await tap(tester, find.text('按歌曲名排序'));
+    await tap(tester, find.text('首页'));
+    expect(services.current!.gateway.history!.recentLists.single.id, 'p');
+    expect(reads, 1);
+    await tester.tap(find.text('晨间通勤'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(reads, 2);
+    await tester.tap(find.text('晨间通勤'));
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(player.current, isNull);
+    await tap(tester, find.text('晨间通勤'));
+    expect(player.tracks.map((e) => e.title), ['A', 'B', 'B']);
+    expect(reads, 3);
   });
 
   testWidgets('Meting 双倍字号可清空账号历史，保留上次进度，点击后才出声', (tester) async {
@@ -2079,9 +2141,47 @@ void main() {
     expect(File('${dir.path}/新月 - 归途.wav').existsSync(), isTrue);
   });
 
+  testWidgets('首页常听按播放次数出现，离线快捷播放跳过失效文件', (tester) async {
+    await launch(tester, seed: true);
+    final song = library.tracks.first;
+    expect(find.text('最近常听'), findsNothing);
+    expect(find.text('重温旧爱'), findsNothing);
+    library.markPlayed(song);
+    library.markPlayed(song);
+    await tester.pumpAndSettle();
+    expect(player.current, isNull);
+    await tap(tester, find.text('最近常听'));
+    expect(player.tracks.single.key, song.key);
+    File(song.path!).deleteSync();
+    await tap(tester, find.text('离线可听'));
+    expect(player.tracks.single.key, library.tracks.last.key);
+    library.clearRecentTracks();
+    await tester.pumpAndSettle();
+    expect(find.text('最近常听'), findsNothing);
+  });
+
+  testWidgets('本机首页小屏双倍字号快捷播放歌单，空歌单和删除的歌单不占位', (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await launch(tester, size: const Size(320, 568), seed: true);
+    final id = library.createPlaylist('晚间散步');
+    library.addToPlaylist(id, library.tracks.last);
+    library.markList(id);
+    library.markList(library.createPlaylist('空白'));
+    await tester.pumpAndSettle();
+    expect(find.text('空白'), findsNothing);
+    expect(player.current, isNull);
+    await tap(tester, find.text('晚间散步'));
+    expect(player.tracks.single.key, library.tracks.last.key);
+    library.deletePlaylist(id);
+    await tester.pumpAndSettle();
+    expect(find.text('最近歌单'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('重开后首页仅在点击时续播，小屏大字体显示离线队列和进度', (tester) async {
     tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
-    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
     addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     const song = Track(
@@ -2097,11 +2197,35 @@ void main() {
     library.savePlayback([song], 0, position, RepeatMode.one);
     library.dispose();
     library = Library.open(dir);
-    await launch(tester, size: const Size(320, 568), seed: true);
+    final prefs = AppPreferences();
+    addTearDown(prefs.dispose);
+    await launch(
+      tester,
+      size: const Size(320, 568),
+      seed: true,
+      preferences: prefs,
+    );
     expect(player.current, isNull);
     expect(find.byType(MiniPlayer), findsNothing);
     expect(find.text('听到 1:05 · 离线队列 1 首'), findsOneWidget);
-    await tap(tester, find.text('继续播放'));
+    final bar = find.descendant(
+      of: find.byType(ListeningFeature),
+      matching: find.byType(LinearProgressIndicator),
+    );
+    expect(tester.widget<LinearProgressIndicator>(bar).value, 65 / 180);
+    for (final entry in {
+      AppLanguage.zhHant: '繼續播放',
+      AppLanguage.en: 'Resume',
+      AppLanguage.ja: '再生を再開',
+      AppLanguage.zhHans: '继续播放',
+    }.entries) {
+      prefs.setLanguage(entry.key);
+      await tester.pumpAndSettle();
+      expect(player.current, isNull);
+      expect(find.text(entry.value).hitTestable(), findsOneWidget);
+    }
+    await tester.tap(find.text('继续播放'));
+    await tester.pumpAndSettle();
     expect(player.tracks.single.path, copy.path);
     expect(player.position, position);
     expect(player.repeat, RepeatMode.one);

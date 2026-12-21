@@ -100,6 +100,7 @@ class _ServerStarsState extends State<ServerStars> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text('共 ${songs.length} 首'),
+                  BatchCacheButton(widget.library, widget.gateway, songs, '收藏'),
                   _PlayAll(onPlay: () => widget.player.start(songs, 0)),
                 ],
               ),

@@ -168,6 +168,8 @@ class _ServerCatalogState extends State<ServerCatalog> {
                   ),
                 ),
               ),
+              if (album != null && !_busy && _songs.isNotEmpty)
+                BatchCacheButton(widget.library, widget.gateway, _songs, '专辑'),
               IconButton(
                 tooltip: '刷新$_kind',
                 onPressed: _busy ? null : () => _load(refresh: true),

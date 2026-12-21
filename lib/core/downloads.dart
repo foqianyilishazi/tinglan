@@ -6,6 +6,12 @@ class DownloadToken {
   final _listeners = <void Function()>[];
 
   bool get cancelled => _cancelled;
+  int? byteLimit;
+
+  void checkBytes(int received) {
+    final limit = byteLimit;
+    if (limit != null && received > limit) throw const CacheBudgetExceeded();
+  }
 
   void onCancel(void Function() listener) {
     if (_cancelled) {
@@ -24,6 +30,10 @@ class DownloadToken {
       callback();
     }
   }
+}
+
+class CacheBudgetExceeded extends MusicError {
+  const CacheBudgetExceeded() : super('缓存预算不足，请清理缓存或提高预算');
 }
 
 /// Snapshot of an in-flight or failed track download managed by [Library].

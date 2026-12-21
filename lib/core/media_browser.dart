@@ -18,8 +18,10 @@ final class MediaBrowserClient extends EditableLibrary {
     required Uri base,
     required String username,
     required String password,
+    bool isolatedDevice = false,
     http.Client Function()? client,
   }) : _emby = kind == ServiceKind.emby,
+       _sessionDevice = isolatedDevice ? _deviceId() : _device,
        _http = ServerHttp(base, client: client),
        _name = username.trim(),
        _password = password {
@@ -47,6 +49,18 @@ final class MediaBrowserClient extends EditableLibrary {
   String _password;
   late final Uri _root;
   String? _userId;
+  // A comparison login must not replace the playing device's session.
+  final String _sessionDevice;
+  String? _serverId;
+  ({String instance, String account})? get authenticatedIdentity {
+    final instance = _serverId;
+    final account = _userId;
+    if (instance == null || account == null || _token == null || closed) {
+      return null;
+    }
+    return (instance: instance, account: account);
+  }
+
   String? _token;
   String? _scope;
   @override
@@ -59,6 +73,7 @@ final class MediaBrowserClient extends EditableLibrary {
     if (closed) return;
     super.close();
     _userId = null;
+    _serverId = null;
     _http.close();
     _token = null;
     _scope = null;
@@ -79,7 +94,7 @@ final class MediaBrowserClient extends EditableLibrary {
 
   Map<String, String> get _headers {
     const info = 'Client="OpenM", Device="OpenM", Version="0.1.0"';
-    final device = '$info, DeviceId="$_device"';
+    final device = '$info, DeviceId="$_sessionDevice"';
     final token = _token;
     if (_emby) {
       return {'X-Emby-Authorization': 'Emby $device', 'X-Emby-Token': ?token};
@@ -108,6 +123,16 @@ final class MediaBrowserClient extends EditableLibrary {
       throw MusicError('${source.label} 未返回有效的用户会话');
     }
     _userId = userId;
+    // Only trust IDs from this successful authentication, never public info.
+    final server = result['ServerId'];
+    final userServer = user is Map ? user['ServerId'] : null;
+    final instance = server ?? userServer;
+    if (instance is String &&
+        (userServer == null || userServer == instance) &&
+        _validIdentityId(instance) &&
+        _validIdentityId(userId)) {
+      _serverId = instance;
+    }
     _scope = serverScope(_root, userId);
     _token = token;
     _password = '';
@@ -741,6 +766,13 @@ String? _artists(Map row) {
 
 String? _text(Object? raw) =>
     raw is String && raw.trim().isNotEmpty ? raw.trim() : null;
+
+bool _validIdentityId(String value) =>
+    _id(value) != null &&
+    !RegExp(
+      r'^(0+|[0-]+|null|undefined|unknown)$',
+      caseSensitive: false,
+    ).hasMatch(value);
 
 String? _id(Object? raw) {
   final value = raw is int ? raw.toString() : raw;

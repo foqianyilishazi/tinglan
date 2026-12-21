@@ -8,6 +8,7 @@ import '../core/music_server.dart';
 import '../core/track.dart';
 import '../playback/player.dart';
 import 'playlist_filter.dart';
+import 'private_library.dart';
 import 'settings.dart';
 import 'style.dart';
 import 'server_library.dart';
@@ -36,10 +37,29 @@ class SearchPage extends StatefulWidget {
 class _SearchPageState extends State<SearchPage> {
   final _input = TextEditingController();
   final _focus = FocusNode();
-  late MusicSource _source = widget.initialSource;
+  PrivateCollection get _collection =>
+      widget.library.collection(widget.gateway, widget.service);
+  late MusicSource _source = _collection.hasIndex
+      ? MusicSource.local
+      : widget.initialSource;
+  int _limit = 100;
+
+  @override
+  void didUpdateWidget(SearchPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.gateway != widget.gateway ||
+        oldWidget.service?.key != widget.service?.key ||
+        oldWidget.library != widget.library) {
+      _input.clear();
+      _source = _collection.hasIndex ? MusicSource.local : widget.initialSource;
+      _reset();
+    }
+  }
+
   Future<List<Track>>? _request;
   SongPages? _pages;
   void _reset() {
+    _limit = 100;
     _pages = null;
     _request = null;
   }
@@ -57,7 +77,9 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   String _label(MusicSource source) =>
-      widget.gateway.server != null && source == widget.gateway.serverSource
+      source == MusicSource.local && _collection.hasIndex
+      ? '本机与索引'
+      : widget.gateway.server != null && source == widget.gateway.serverSource
       ? widget.service?.kind.label ?? source.label
       : source.label;
 
@@ -138,6 +160,7 @@ class _SearchPageState extends State<SearchPage> {
 
   @override
   Widget build(BuildContext context) => DefaultTabController(
+    key: ObjectKey(widget.gateway),
     length: _sources.length,
     initialIndex: _sources.indexOf(_source),
     child: CustomScrollView(
@@ -218,6 +241,26 @@ class _SearchPageState extends State<SearchPage> {
               ),
             ),
           ),
+        if (_query.isEmpty && _collection.active)
+          SliverToBoxAdapter(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                icon: const Icon(Icons.auto_awesome_motion_outlined),
+                label: const Text('私人音乐库 · 规则歌单与统计'),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => PrivateLibraryPage(
+                      library: widget.library,
+                      gateway: widget.gateway,
+                      service: widget.service,
+                      player: widget.player,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         if (_query.isEmpty)
           if (widget.gateway.historyScope case final scope?) _history(scope),
         if (_local)
@@ -276,10 +319,89 @@ class _SearchPageState extends State<SearchPage> {
     ),
   );
 
+  // Library replaces the immutable track list on import/cache changes.
+  // Keep only the current search snapshot, scoped to its live login.
+  Object? _localKey;
+  List<Track> _device = const [];
+  List<Track> _matches = const [];
+  String _term = '';
+
   Widget _localResults() {
-    final songs = widget.library.tracks;
-    if (songs.isEmpty) return _message('音乐库还是空的，请先导入本地音乐。');
-    return _results(filterTracks(songs, _query));
+    final collection = _collection;
+    final server = widget.gateway.server;
+    final key = (
+      widget.library.tracks,
+      widget.gateway,
+      widget.service?.key,
+      collection.active,
+      server?.closed,
+      collection.active ? server?.accountScope : null,
+    );
+    if (_localKey != key || _term != _query) {
+      if (_localKey != key) {
+        _device = collection.deviceSongs.toList(growable: false);
+        _localKey = key;
+      }
+      _term = _query;
+      _matches = filterTracks(_device, _term);
+    }
+    final songs = _device;
+    final local = _matches;
+    if (!collection.hasIndex) {
+      if (songs.isEmpty) return _message('音乐库还是空的，请先导入本地音乐。');
+      return _results(local);
+    }
+    final keys = local.map((s) => s.key).toSet();
+    final indexed = collection
+        .indexed(_query)
+        .where((s) => !keys.contains(s.key))
+        .take(_limit + 1)
+        .toList();
+    Widget heading(String text) => SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Text(text, style: context.type.titleMedium),
+      ),
+    );
+    final preview = indexed.isEmpty ? local.length : 3;
+    return SliverMainAxisGroup(
+      slivers: [
+        if (local.isEmpty && indexed.isEmpty) _message('没有找到歌曲，换个关键词试试。'),
+        if (local.isNotEmpty) ...[
+          heading('本机 · 导入与缓存'),
+          Songs(
+            local.take(preview).toList(),
+            widget.player,
+            library: widget.library,
+            onPlay: (i) => widget.player.start(local, i),
+          ),
+        ],
+        if (indexed.isNotEmpty) ...[
+          heading('${_label(widget.gateway.serverSource)} · 当前账号索引'),
+          Songs(
+            indexed.take(_limit).toList(),
+            widget.player,
+            library: widget.library,
+          ),
+          if (indexed.length > _limit)
+            SliverToBoxAdapter(
+              child: TextButton(
+                onPressed: () => setState(() => _limit += 100),
+                child: const Text('更多索引结果'),
+              ),
+            ),
+        ],
+        if (local.length > preview) ...[
+          heading('更多本机结果'),
+          Songs(
+            local.skip(preview).toList(),
+            widget.player,
+            library: widget.library,
+            onPlay: (i) => widget.player.start(local, i + preview),
+          ),
+        ],
+      ],
+    );
   }
 
   Widget _history(String scope) {

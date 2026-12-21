@@ -46,6 +46,11 @@ class _Player extends Fake
   final removed = <int>[];
   final moves = <(int, int)>[];
   int next = 0;
+  int? selected;
+  @override
+  Future<void> skipToQueueItem(int index) async {
+    selected = index;
+  }
 
   @override
   Future<void> enqueue(Track song, {bool next = false}) async {
@@ -212,6 +217,53 @@ void main() {
     expect(find.byType(ReorderableListView), findsNothing);
     expect(find.byTooltip('收起播放器'), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  const cached = Track(
+    id: 'one',
+    title: '离线曲目',
+    artist: '甲',
+    source: MusicSource.subsonic,
+  );
+  File makeCache() {
+    final file = File(library.cachePath(cached))..writeAsBytesSync([1]);
+    library.cacheTrack(cached, file.path);
+    return file;
+  }
+
+  testWidgets('小屏离线筛选保持暂停、原队列和重复项位置', (tester) async {
+    makeCache();
+    player.tracks = [_song, cached, _song, cached];
+    player.playing = false;
+    player.hasQueueTail = true;
+    await launch(tester, small: true);
+    await tap(tester, find.byTooltip('播放队列'));
+    await tap(tester, find.text('仅看离线歌曲'));
+    expect(find.text('离线曲目'), findsNWidgets(2));
+    expect(find.byTooltip('拖动排序'), findsNothing);
+    expect(player.playing, isFalse);
+    expect(player.selected, isNull);
+    await tap(tester, find.text('离线曲目').last);
+    expect(player.selected, 3);
+    expect(player.tracks, [_song, cached, _song, cached]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('筛选中缓存完成不抢播，文件被移除后不发起播放', (tester) async {
+    player.tracks = [_song, cached];
+    await launch(tester);
+    await tap(tester, find.byTooltip('播放队列'));
+    await tap(tester, find.text('仅看离线歌曲'));
+    expect(find.text('当前队列没有可离线播放的歌曲'), findsOneWidget);
+    final file = makeCache();
+    await tester.pumpAndSettle();
+    expect(player.selected, isNull);
+    file.deleteSync();
+    await tap(tester, find.text('离线曲目'));
+    expect(player.selected, isNull);
+    expect(find.text('文件已移除，请重新下载或导入'), findsOneWidget);
+    await tap(tester, find.byTooltip('定位当前歌曲'));
+    expect(find.byType(ReorderableListView), findsOneWidget);
   });
 
   testWidgets('队列小屏大字自动定位当前歌曲，离开当前位置后可再次定位', (tester) async {

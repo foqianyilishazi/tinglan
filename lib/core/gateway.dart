@@ -75,12 +75,17 @@ class Gateway {
   final _artwork = <String, Future<Uint8List?>>{};
   final _lyricRequests = <(String, String?), Future<String?>>{};
   final _pending = <http.Client>{};
+  final _closing = StreamController<void>.broadcast(sync: true);
+  Stream<void> get closing => _closing.stream;
+  bool get closed => _closed;
   bool _closed = false;
   bool get configured => !_closed && gatewayUri(address()) != null;
 
   void close() {
     if (_closed) return;
     _closed = true;
+    _closing.add(null);
+    unawaited(_closing.close());
     history = null;
     playlistOrders.clear();
     server?.close();
@@ -103,7 +108,7 @@ class Gateway {
 
   void _requireSource(Track track) {
     if (!canAccess(track)) {
-      throw const MusicError('请先连接这首歌所属的音乐服务');
+      throw const MusicError('请先连接这首歌所属的音乐服务', issue: PlaybackIssue.account);
     }
   }
 
@@ -137,7 +142,7 @@ class Gateway {
       return (uri: Uri.file(cached), duration: track.duration);
     }
     if (track.source == MusicSource.local) {
-      throw const MusicError('文件不存在，请重新导入');
+      throw const MusicError('文件不存在，请重新导入', issue: PlaybackIssue.missing);
     }
     return _online(track);
   }
@@ -156,7 +161,10 @@ class Gateway {
         );
       }
     }
-    throw const MusicError('没有可播放的 HTTPS 音频，请确认曲目授权');
+    throw const MusicError(
+      '没有可播放的 HTTPS 音频，请确认曲目授权',
+      issue: PlaybackIssue.unavailable,
+    );
   }
 
   /// Never attach server credentials to local files or another origin.
@@ -224,6 +232,7 @@ class Gateway {
         if (cancelled()) throw const MusicError('下载已取消');
         size += chunk.length;
         if (size > limit) throw const MusicError('音频文件过大，未保存');
+        token?.checkBytes(size);
         sink.add(chunk);
         // Await storage pressure rather than accumulating the entire song in RAM.
         await sink.flush();
@@ -373,11 +382,19 @@ class Gateway {
       }
       return result;
     } on TimeoutException {
-      throw const MusicError('网关响应超时，请重试', retryable: true);
+      throw const MusicError(
+        '网关响应超时，请重试',
+        retryable: true,
+        issue: PlaybackIssue.timeout,
+      );
     } on FormatException {
       throw const MusicError('网关返回的数据格式不正确');
     } on http.ClientException {
-      throw const MusicError('无法连接网关，请检查网络或地址', retryable: true);
+      throw const MusicError(
+        '无法连接网关，请检查网络或地址',
+        retryable: true,
+        issue: PlaybackIssue.connection,
+      );
     } on IOException {
       throw const MusicError('网络连接失败，请检查网关和证书');
     } finally {
@@ -394,18 +411,26 @@ Future<Uint8List> _fetch(
   final request = http.Request('GET', uri)..followRedirects = false;
   final response = await client.send(request);
   if ([401, 403].contains(response.statusCode)) {
-    throw const MusicError('网关未授权，请检查服务端配置');
+    throw const MusicError('网关未授权，请检查服务端配置', issue: PlaybackIssue.access);
   }
   if (response.statusCode != 200) {
-    throw MusicError(switch (response.statusCode) {
-      422 => '音源账号需要验证，请在官方平台完成验证',
-      424 => '该曲目没有可直接播放的 HTTPS 地址',
-      429 => '请求过于频繁，请稍后再试',
-      502 => '音源响应异常，请稍后再试',
-      503 => '音源暂不可用，请稍后再试',
-      504 => '音源响应超时，请重试',
-      _ => '网关请求失败（${response.statusCode}）',
-    }, retryable: const {500, 502, 503, 504}.contains(response.statusCode));
+    throw MusicError(
+      switch (response.statusCode) {
+        422 => '音源账号需要验证，请在官方平台完成验证',
+        424 => '该曲目没有可直接播放的 HTTPS 地址',
+        429 => '请求过于频繁，请稍后再试',
+        502 => '音源响应异常，请稍后再试',
+        503 => '音源暂不可用，请稍后再试',
+        504 => '音源响应超时，请重试',
+        _ => '网关请求失败（${response.statusCode}）',
+      },
+      issue: switch (response.statusCode) {
+        422 => PlaybackIssue.access,
+        424 => PlaybackIssue.unavailable,
+        final code => PlaybackIssue.httpStatus(code),
+      },
+      retryable: const {500, 502, 503, 504}.contains(response.statusCode),
+    );
   }
   final body = BytesBuilder(copy: false);
   await for (final chunk in response.stream) {

@@ -11,7 +11,14 @@ import 'src/protected_audio.dart';
 
 export '../core/track.dart' show RepeatMode;
 export 'src/handler.dart'
-    show Player, QueuePlayer, RestorablePlayer, PagedPlayer, VolumePlayer;
+    show
+        Player,
+        PlaybackStatus,
+        QueuePlayer,
+        RestorablePlayer,
+        PagedPlayer,
+        ReplayGainPlayer,
+        VolumePlayer;
 
 Future<PlaybackHandler>? _instance;
 
@@ -19,11 +26,13 @@ Future<PlaybackHandler>? _instance;
 Future<PlaybackHandler> createPlayer(
   Future<Playable> Function(Track) resolve, {
   StreamHeaders? headers,
-}) => _instance ??= _initialize(resolve, headers);
+  String? Function(Track)? offlineFile,
+}) => _instance ??= _initialize(resolve, headers, offlineFile);
 
 Future<PlaybackHandler> _initialize(
   Future<Playable> Function(Track) resolve,
   StreamHeaders? headers,
+  String? Function(Track)? offlineFile,
 ) async {
   if (Platform.isWindows || Platform.isLinux) {
     JustAudioMediaKit.ensureInitialized();
@@ -43,6 +52,8 @@ Future<PlaybackHandler> _initialize(
     builder: () => PlaybackHandler(
       AudioPlayer(handleInterruptions: false),
       resolve,
+      offlineFile: offlineFile,
+      createDeck: () => AudioPlayer(handleInterruptions: false),
       headers: headers,
       prepareAhead: const Duration(seconds: 12),
     ),

@@ -12,7 +12,11 @@ import '../core/l10n.dart';
 import '../core/library.dart';
 import '../core/lyrics.dart';
 import '../core/track.dart';
+import '../playback/dlna.dart';
+import '../playback/lan_audio.dart';
+import '../playback/output_session.dart';
 import '../playback/player.dart';
+import 'audio_quality.dart';
 import 'desktop_controls.dart';
 import 'playback_queue.dart';
 import 'player_backdrop.dart';
@@ -22,6 +26,18 @@ import 'tracks.dart';
 
 part 'floating_player.dart';
 part 'immersive_lyrics.dart';
+part 'player_actions.dart';
+part 'output_panel.dart';
+part 'player_labels.dart';
+
+String _playbackStatus(BuildContext context, Player player) {
+  final strings = AppStrings.of(context);
+  if (player.playbackIssue case final issue?) {
+    return strings.playbackHint(issue);
+  }
+  return player.error ??
+      (player.buffering ? strings.bufferingAudio : strings.loadingAudio);
+}
 
 // Keep the detached player legible even over text. An opaque tint avoids
 // filtering the scrolling library behind it.
@@ -76,7 +92,9 @@ class MiniPlayer extends StatelessWidget {
   Widget build(BuildContext context) {
     final track = player.current;
     if (track == null) return const SizedBox.shrink();
-    final message = player.error ?? (player.busy ? '加载中…' : track.artist);
+    final message = player.error != null || player.busy
+        ? _playbackStatus(context, player)
+        : track.artist;
     final width = MediaQuery.sizeOf(context).width;
     final wide = width >= 760;
     final inset = width >= 960 ? 36.0 : 24.0;
@@ -96,7 +114,7 @@ class MiniPlayer extends StatelessWidget {
     );
     Widget title() => Semantics(
       button: true,
-      label: '展开播放器',
+      label: context.labels.expand,
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
         onTap: expand,
@@ -152,7 +170,7 @@ class MiniPlayer extends StatelessWidget {
                     _PlayButton(player),
                     if (box.maxWidth >= 330) _Skip(player, forward: true),
                     if (box.maxWidth >= 420) ?volume,
-                    QueueButton(player, gateway),
+                    QueueButton(player, gateway, library),
                   ],
                 );
               },
@@ -220,7 +238,7 @@ class MiniPlayer extends StatelessWidget {
             children: [
               if (showVolume) volume,
               _ModeButton(player),
-              QueueButton(player, gateway),
+              QueueButton(player, gateway, library),
               if (showPanels) panels,
               if (detach != null) ...[
                 SizedBox(height: 20, child: VerticalDivider(width: divider)),
@@ -322,7 +340,10 @@ class _NowPlayingState extends State<_NowPlaying> {
       final gateway = widget.gateway;
       final song = player.current;
       final colors = context.colors;
-      final sleep = player is QueuePlayer ? sleepStatus(player) : null;
+      final phone = _phoneLayout(context);
+      final sleep = player is QueuePlayer
+          ? context.labels.status(player)
+          : null;
       return PopScope(
         canPop: !_immersive || song == null,
         onPopInvokedWithResult: (popped, _) {
@@ -367,8 +388,8 @@ class _NowPlayingState extends State<_NowPlaying> {
                       Flexible(
                         child: Text(
                           song == null
-                              ? '播放'
-                              : '${song.source.label}  ·  ${player.index + 1} / ${queueLengthLabel(player)}',
+                              ? context.labels.play
+                              : '${phone ? context.labels.queue : song.source.label}  ·  ${player.index + 1} / ${queueLengthLabel(player)}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: context.type.labelLarge?.copyWith(
@@ -401,10 +422,33 @@ class _NowPlayingState extends State<_NowPlaying> {
                 ),
               if (widget.desktopPanels case final panels? when panels.supported)
                 _DesktopPanelsButton(panels),
-              if (song != null && player is QueuePlayer)
-                SleepTimerButton(player),
-              if (song != null)
+              if (song != null && phone)
+                IconButton(
+                  tooltip: context.labels.more,
+                  icon: const Icon(Icons.more_horiz_rounded),
+                  onPressed: () =>
+                      _showActions(context, player, library, gateway),
+                )
+              else if (song != null) ...[
+                IconButton(
+                  tooltip: context.labels.quality,
+                  icon: const Icon(Icons.graphic_eq_rounded),
+                  onPressed: () => showAudioQuality(context, player),
+                ),
+                IconButton(
+                  tooltip: context.labels.output,
+                  icon: const Icon(Icons.cast),
+                  onPressed: () =>
+                      _outputs(context, player, library, gateway, song),
+                ),
+                if (Platform.isIOS)
+                  const SizedBox.square(
+                    dimension: 48,
+                    child: UiKitView(viewType: 'app.openm/audio-routes'),
+                  ),
+                if (player is QueuePlayer) SleepTimerButton(player),
                 SongMenu(song, library, player, gateway: gateway),
+              ],
             ],
           ),
           body: PlayerBackdrop(
@@ -412,7 +456,7 @@ class _NowPlayingState extends State<_NowPlaying> {
             gateway: gateway,
             child: SafeArea(
               child: song == null
-                  ? const Center(child: Text('队列已清空'))
+                  ? Center(child: Text(context.labels.empty))
                   : LayoutBuilder(
                       builder: (context, box) {
                         final lyrics = _LyricsPanel(
@@ -424,7 +468,7 @@ class _NowPlayingState extends State<_NowPlaying> {
                           immersive: _immersive,
                         );
                         if (_immersive) {
-                          return _LyricsStage(player, gateway, lyrics);
+                          return _LyricsStage(player, gateway, library, lyrics);
                         }
                         final wide =
                             box.maxWidth >= 680 ||
@@ -440,6 +484,14 @@ class _NowPlayingState extends State<_NowPlaying> {
                           box.maxWidth - 2 * inset,
                         );
                         final gap = wide && width >= 710 ? width * .084 : 24.0;
+                        // Reserve the title, progress and transport first. On
+                        // phones, source details sit below the transport.
+                        final controlsHeight = switch ((phone, largeText)) {
+                          (true, true) => 312,
+                          (true, false) when compact => 252,
+                          (false, true) => 390,
+                          _ => 302,
+                        };
                         // Leave enough room for five 48dp touch targets and
                         // the larger central play button in landscape.
                         final artWidth = wide
@@ -449,7 +501,7 @@ class _NowPlayingState extends State<_NowPlaying> {
                               )
                             : math.min(
                                 width * .96,
-                                box.maxHeight - (largeText ? 390 : 302),
+                                box.maxHeight - controlsHeight,
                               );
                         final art = _AlbumArt(
                           track: song,
@@ -597,6 +649,19 @@ class _Controls extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final audio = player;
+    final phone = _phoneLayout(context);
+    final details = track.audioDetails;
+    final source = details == null
+        ? null
+        : Text(
+            '${context.labels.source} · $details',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: context.type.labelMedium?.copyWith(
+              color: context.colors.onSurfaceVariant,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -608,7 +673,7 @@ class _Controls extends StatelessWidget {
                 children: [
                   Text(
                     track.title,
-                    maxLines: 2,
+                    maxLines: phone && compact ? 1 : 2,
                     overflow: TextOverflow.ellipsis,
                     style: context.type.headlineSmall?.copyWith(
                       fontSize: compact ? 22 : 28,
@@ -630,33 +695,25 @@ class _Controls extends StatelessWidget {
                       fontWeight: FontWeight.w500,
                     ),
                   ),
-                  if (track.audioDetails case final String details)
+                  if (!phone && source != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 6),
-                      child: Text(
-                        '源文件 · $details',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.type.labelMedium?.copyWith(
-                          color: context.colors.onSurfaceVariant,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
+                      child: source,
                     ),
                 ],
               ),
             ),
-            if (track.source == MusicSource.local)
-              Favorite(library, track)
-            else
-              ServerFavorite(track, gateway),
+            if (track.source != MusicSource.local)
+              ServerFavorite(track, gateway)
+            else if (!phone)
+              Favorite(library, track),
           ],
         ),
         if (player.error != null || player.busy)
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Text(
-              player.error ?? '加载中…',
+              _playbackStatus(context, player),
               style: TextStyle(
                 color: player.error == null
                     ? context.colors.primary
@@ -666,7 +723,28 @@ class _Controls extends StatelessWidget {
           ),
         _Progress(player, key: ValueKey(track.key)),
         SizedBox(height: compact ? 8 : 16),
-        _Transport(player, gateway, compact: compact),
+        _Transport(player, gateway, library, compact: compact),
+        if (phone && (source != null || audio is QueuePlayer))
+          Row(
+            children: [
+              Expanded(child: source ?? const SizedBox.shrink()),
+              if (audio is QueuePlayer)
+                IconButton(
+                  tooltip: context.labels.timer,
+                  icon: const Icon(Icons.bedtime_outlined),
+                  color: context.labels.status(audio) == null
+                      ? context.colors.onSurfaceVariant
+                      : context.colors.primary,
+                  onPressed: () => _showActions(
+                    context,
+                    audio,
+                    library,
+                    gateway,
+                    timerOnly: true,
+                  ),
+                ),
+            ],
+          ),
         if (audio is VolumePlayer && isDesktopPlayer(context))
           Padding(
             padding: const EdgeInsets.only(top: 6),
@@ -680,7 +758,13 @@ class _Controls extends StatelessWidget {
 }
 
 class _Transport extends StatelessWidget {
-  const _Transport(this.player, this.gateway, {this.compact = false});
+  const _Transport(
+    this.player,
+    this.gateway,
+    this.library, {
+    this.compact = false,
+  });
+  final Library library;
   final Player player;
   final Gateway gateway;
   final bool compact;
@@ -694,7 +778,7 @@ class _Transport extends StatelessWidget {
       _Skip(player, forward: false),
       _PlayButton(player, diameter: compact ? 56 : 72),
       _Skip(player, forward: true),
-      QueueButton(player, gateway, expanded: true),
+      QueueButton(player, gateway, library, expanded: true),
     ],
   );
 }
@@ -906,16 +990,28 @@ class _LyricsPanelState extends State<_LyricsPanel>
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                _loading ? '正在加载歌词…' : _error ?? '暂无歌词',
+                _loading
+                    ? context.labels.loading
+                    : _error ?? context.labels.noLyrics,
                 style: context.type.bodyMedium?.copyWith(
                   color: context.colors.onSurfaceVariant,
                 ),
               ),
             ),
             if (!_loading && widget.track.source == MusicSource.local)
-              TextButton(onPressed: _import, child: const Text('导入歌词'))
+              Flexible(
+                child: TextButton(
+                  onPressed: _import,
+                  child: Text(context.labels.importLyrics),
+                ),
+              )
             else if (_error != null)
-              TextButton(onPressed: _load, child: const Text('重试歌词')),
+              Flexible(
+                child: TextButton(
+                  onPressed: _load,
+                  child: Text(context.labels.retryLyrics),
+                ),
+              ),
           ],
         ),
       );
@@ -1015,7 +1111,7 @@ class _ModeButton extends StatelessWidget {
     };
     final mode = context.l10n.repeatModeLabel(player.repeat);
     return Semantics(
-      hint: '切换播放模式',
+      hint: context.labels.mode,
       liveRegion: true,
       child: IconButton(
         tooltip: mode,
@@ -1058,11 +1154,11 @@ class _PlayButton extends StatelessWidget {
     ),
     child: IconButton.filled(
       tooltip: player.error != null
-          ? '重试'
+          ? AppStrings.of(context).retryPlayback
           : player.playing
-          ? '暂停'
-          : '播放',
-      onPressed: player.toggle,
+          ? context.labels.pause
+          : context.labels.play,
+      onPressed: player.manualToggle,
       style: IconButton.styleFrom(
         backgroundColor: large ? context.colors.onSurface : null,
         foregroundColor: large ? context.colors.surface : null,
@@ -1091,7 +1187,7 @@ class _Skip extends StatelessWidget {
     final player = this.player;
     final enabled = canSkipTrack(player, forward: forward);
     return IconButton(
-      tooltip: forward ? '下一首' : '上一首',
+      tooltip: forward ? context.labels.next : context.labels.previous,
       iconSize: 32,
       icon: Icon(
         forward ? Icons.skip_next_rounded : Icons.skip_previous_rounded,

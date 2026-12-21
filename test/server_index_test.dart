@@ -86,6 +86,35 @@ void main() {
     );
   }
 
+  test('两万首稀疏索引按排序游标翻页，播放游标与页面刷新互不干扰', () async {
+    songs = List.generate(
+      20000,
+      (i) => {
+        'id': 's$i',
+        'title': i % 37 == 0 ? 'needle $i' : 'other $i',
+        'artist': 'A',
+        'album': 'B',
+      },
+    );
+    await sync();
+    offsets.clear();
+    final pages = db.serverIndex.browse(key, client, query: 'NEEDLE');
+    await pages.load();
+    final playback = pages.continuation();
+    await pages.load();
+    expect(pages.songs.length, 200);
+    await pages.load(refresh: true);
+    expect(pages.songs.length, 100);
+    final result = [...pages.songs];
+    while (playback.hasMore) {
+      result.addAll(await playback.takeNext());
+    }
+    expect(result.map((s) => s.title), [
+      for (var i = 0; i < 20000; i += 37) 'needle $i',
+    ]);
+    expect(offsets, isEmpty);
+  });
+
   test('按账号及服务器隔离曲库索引，重启后按页读取、过滤，不写登录与服务器路径', () async {
     final progress = <int>[];
     final result = await db.serverIndex.sync(

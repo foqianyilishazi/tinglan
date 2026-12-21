@@ -17,6 +17,7 @@ class ListeningFeature extends StatelessWidget {
     required this.onPlay,
     this.playing = false,
     this.progress,
+    this.resumePosition,
     this.onBrowse,
   });
 
@@ -27,6 +28,7 @@ class ListeningFeature extends StatelessWidget {
   final VoidCallback onPlay;
   final bool playing;
   final String? progress;
+  final Duration? resumePosition;
   final ValueChanged<int>? onBrowse;
 
   @override
@@ -36,6 +38,81 @@ class ListeningFeature extends StatelessWidget {
       final wide = width >= 550;
       final scale = MediaQuery.textScalerOf(context);
       final stacked = width < 490 + scale.scale(16) * 7;
+      if (stacked && resumePosition != null) {
+        final elapsed = resumePosition!.inMilliseconds;
+        final total = song.duration?.inMilliseconds ?? 0;
+        final coverSize = (width * .24).clamp(56.0, 96.0);
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                caption,
+                style: context.type.labelLarge?.copyWith(
+                  color: context.colors.primary,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Cover(song, gateway: gateway, size: coverSize),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          song.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.type.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            height: 1.15,
+                          ),
+                        ),
+                        if (song.artist.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            song.artist,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.type.bodyMedium?.copyWith(
+                              color: context.colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              if (elapsed > 0 && elapsed < total) ...[
+                LinearProgressIndicator(
+                  value: elapsed / total,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                const SizedBox(height: 12),
+              ],
+              FilledButton.icon(
+                onPressed: onPlay,
+                style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+                icon: const Icon(Icons.play_arrow_rounded),
+                label: Text(action),
+              ),
+              if (progress != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  progress!,
+                  textAlign: TextAlign.center,
+                  style: context.type.bodySmall,
+                ),
+              ],
+            ],
+          ),
+        );
+      }
       final dark = context.colors.brightness == Brightness.dark;
       final contrast = MediaQuery.highContrastOf(context);
       final inset = wide ? 32.0 : 18.0;

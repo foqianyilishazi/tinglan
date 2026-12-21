@@ -1,8 +1,12 @@
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
 import '../core/gateway.dart';
+import '../core/l10n.dart';
+import '../core/library.dart';
+import '../core/track.dart';
 import '../playback/player.dart';
 import 'style.dart';
 import 'tracks.dart';
@@ -15,13 +19,15 @@ String queueLengthLabel(Player player) {
 class QueueButton extends StatelessWidget {
   const QueueButton(
     this.player,
-    this.gateway, {
+    this.gateway,
+    this.library, {
     super.key,
     this.expanded = false,
   });
 
   final Player player;
   final Gateway gateway;
+  final Library library;
   final bool expanded;
 
   @override
@@ -46,7 +52,11 @@ class QueueButton extends StatelessWidget {
           heightFactor: .76,
           child: SafeArea(
             top: false,
-            child: _PlaybackQueue(player: player, gateway: gateway),
+            child: _PlaybackQueue(
+              player: player,
+              gateway: gateway,
+              library: library,
+            ),
           ),
         ),
       );
@@ -59,7 +69,12 @@ class QueueButton extends StatelessWidget {
 }
 
 class _PlaybackQueue extends StatefulWidget {
-  const _PlaybackQueue({required this.player, required this.gateway});
+  const _PlaybackQueue({
+    required this.player,
+    required this.gateway,
+    required this.library,
+  });
+  final Library library;
 
   final Player player;
   final Gateway gateway;
@@ -70,6 +85,8 @@ class _PlaybackQueue extends StatefulWidget {
 
 class _PlaybackQueueState extends State<_PlaybackQueue> {
   ScrollController? _scroll;
+  bool _offline = false;
+  final _missing = <String>{};
 
   @override
   void dispose() {
@@ -87,7 +104,72 @@ class _PlaybackQueueState extends State<_PlaybackQueue> {
     );
   }
 
+  Widget _offlineList(List<Track> tracks, double extent) {
+    // Match the loaded queue only. No pagination, stream or artwork requests.
+    final indices = [
+      for (final (i, song) in tracks.indexed)
+        if (widget.library.hasOfflineCopy(song) && !_missing.contains(song.key))
+          i,
+    ];
+    if (indices.isEmpty) {
+      return Center(
+        child: Text(
+          _missing.isEmpty
+              ? context.l10n.noOfflineSongs
+              : context.l10n.offlineFileGone,
+          textAlign: TextAlign.center,
+        ),
+      );
+    }
+    return ListView.builder(
+      key: const ValueKey('offlineQueue'),
+      itemCount: indices.length,
+      itemExtent: extent,
+      itemBuilder: (context, row) {
+        final index = indices[row];
+        final song = tracks[index];
+        return SongRow(
+          song: song,
+          selected: index == widget.player.index,
+          leading: SizedBox(
+            width: 44,
+            child: Center(
+              child: Text(
+                '${index + 1}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+          onTap: () {
+            final player = widget.player;
+            if (index >= player.tracks.length ||
+                !identical(player.tracks[index], song)) {
+              return;
+            }
+            final path = song.source == MusicSource.local
+                ? song.path
+                : widget.library.cachedPath(song);
+            if (path == null || !File(path).existsSync()) {
+              setState(() => _missing.add(song.key));
+              return;
+            }
+            player.skipToQueueItem(index);
+            Navigator.pop(context);
+          },
+        );
+      },
+    );
+  }
+
   void _locate(double extent) {
+    if (_offline) {
+      setState(() => _offline = false);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _locate(extent);
+      });
+      return;
+    }
     final scroll = _scroll;
     if (scroll == null || !scroll.hasClients) return;
     final to = _offset(scroll.position.viewportDimension, extent);
@@ -114,7 +196,7 @@ class _PlaybackQueueState extends State<_PlaybackQueue> {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: ListenableBuilder(
-        listenable: player,
+        listenable: Listenable.merge([player, if (_offline) widget.library]),
         builder: (context, _) {
           return Column(
             children: [
@@ -150,6 +232,22 @@ class _PlaybackQueueState extends State<_PlaybackQueue> {
                   ),
                 ],
               ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilterChip(
+                  selected: _offline,
+                  avatar: const Icon(Icons.offline_pin_outlined),
+                  label: Text(
+                    context.l10n.offlineOnly,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onSelected: (value) => setState(() {
+                    _offline = value;
+                    _missing.clear();
+                  }),
+                ),
+              ),
               const Divider(height: 12),
               Expanded(
                 child: LayoutBuilder(
@@ -166,6 +264,7 @@ class _PlaybackQueueState extends State<_PlaybackQueue> {
   Widget _list(double height, double extent) {
     final player = widget.player;
     final tracks = player.tracks;
+    if (_offline) return _offlineList(tracks, extent);
     if (tracks.isEmpty) return const Center(child: Text('队列已清空'));
     final scroll = _scroll ??= ScrollController(
       initialScrollOffset: _offset(height, extent),

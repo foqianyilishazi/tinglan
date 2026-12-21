@@ -84,7 +84,7 @@ final class MetingClient {
   Future<Playable> resolve(Track track) async {
     final data = await _request(track.source, 'url', track.id);
     if (data is! Map || data['url'] == null) {
-      throw const MusicError('这首歌暂无可用的播放地址');
+      throw const MusicError('这首歌暂无可用的播放地址', issue: PlaybackIssue.unavailable);
     }
     final uri = _media(data['url']);
     if (uri.path.toLowerCase().startsWith('/audio/qishui')) {
@@ -166,13 +166,21 @@ final class MetingClient {
       final hint = _token.isEmpty
           ? '本次未填写 API Token，请填写后重试。'
           : '请求已携带 API Token，请核对令牌是否有效，以及服务是否允许仅用 Token 访问。';
-      throw MusicError('Meting 拒绝访问$status。$hint');
+      throw MusicError('Meting 拒绝访问$status。$hint', issue: PlaybackIssue.access);
     } on TimeoutException {
-      throw const MusicError('Meting 连接超时，请重试', retryable: true);
+      throw const MusicError(
+        'Meting 连接超时，请重试',
+        retryable: true,
+        issue: PlaybackIssue.timeout,
+      );
     } on FormatException {
       throw _formatError;
     } on http.ClientException {
-      throw const MusicError('无法连接 Meting，请检查地址和网络', retryable: true);
+      throw const MusicError(
+        '无法连接 Meting，请检查地址和网络',
+        retryable: true,
+        issue: PlaybackIssue.connection,
+      );
     } on IOException {
       throw const MusicError('连接失败，请检查网络和证书');
     } finally {
@@ -198,11 +206,17 @@ Future<Object?> _fetch(
     }
   }
   if (status != 200 && status != 401 && status != 403 && status != 503) {
-    throw MusicError(switch (status) {
-      422 => '请在官方平台完成音源账号验证',
-      429 => '请求过于频繁，请稍后重试',
-      _ => 'Meting 请求失败（$status）',
-    }, retryable: const {500, 502, 503, 504}.contains(status));
+    throw MusicError(
+      switch (status) {
+        422 => '请在官方平台完成音源账号验证',
+        429 => '请求过于频繁，请稍后重试',
+        _ => 'Meting 请求失败（$status）',
+      },
+      issue: status == 422
+          ? PlaybackIssue.access
+          : PlaybackIssue.httpStatus(status),
+      retryable: const {500, 502, 503, 504}.contains(status),
+    );
   }
   final body = BytesBuilder(copy: false);
   if ((response.contentLength ?? 0) > _maxBytes) throw _formatError;
@@ -218,7 +232,13 @@ Future<Object?> _fetch(
     } on FormatException {
       // A reverse proxy may return HTML. Never display a raw error body.
     }
-    if (status == 503) throw const MusicError('音源暂不可用，请稍后重试', retryable: true);
+    if (status == 503) {
+      throw const MusicError(
+        '音源暂不可用，请稍后重试',
+        retryable: true,
+        issue: PlaybackIssue.server,
+      );
+    }
     throw _AccessDenied(status);
   }
   final mime = response.headers['content-type']
@@ -252,11 +272,11 @@ void _checkCode(Object? code, {int? status}) {
     case 'OPENMUSIC_AUTH_BUSY':
       throw const MusicError('Meting 授权服务繁忙，请稍后重试');
     case 'MUSIC_URL_UNAVAILABLE':
-      throw const MusicError('这首歌暂无可用的播放地址');
+      throw const MusicError('这首歌暂无可用的播放地址', issue: PlaybackIssue.unavailable);
     case 'MUSIC_ACCOUNT_UNAVAILABLE' || 'MUSIC_ACCOUNT_INVALID':
       throw const MusicError('该音源暂无可用账号，请切换音源');
     case 'MUSIC_VERIFICATION_REQUIRED':
-      throw const MusicError('请在官方平台完成音源账号验证');
+      throw const MusicError('请在官方平台完成音源账号验证', issue: PlaybackIssue.access);
   }
 }
 
