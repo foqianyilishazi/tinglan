@@ -18,7 +18,10 @@ class _ServerFavoriteState extends State<ServerFavorite> {
   Widget build(BuildContext context) {
     final server = widget.gateway.server;
     final song = widget.song;
-    if (server is! SubsonicClient || !server.owns(song)) {
+    if (server is! StarredServer ||
+        server.closed ||
+        !server.starsAvailable ||
+        !server.owns(song)) {
       return const SizedBox.shrink();
     }
     return ValueListenableBuilder(
@@ -46,11 +49,39 @@ class _ServerFavoriteState extends State<ServerFavorite> {
 
 Future<void> _toggleStar(
   BuildContext context,
-  SubsonicClient server,
+  StarredServer server,
   Track song,
 ) async {
   final next = !server.isStarred(song);
   try {
+    if (server.ratingNotice case final message?) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: Text(next ? '收藏并修改评分？' : '取消收藏并清除评分？'),
+          content: Text('「${song.title}」\n$message'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(next ? '修改评分并收藏' : '清除评分'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true ||
+          !context.mounted ||
+          server.closed ||
+          !server.starsAvailable ||
+          !server.owns(song) ||
+          server.isStarred(song) == next) {
+        return;
+      }
+    }
     await server.setStarred(song, next);
     if (context.mounted) notice(context, next ? '已收藏到服务器' : '已取消服务器收藏');
   } catch (e) {
@@ -62,10 +93,14 @@ Future<void> _toggleStar(
 
 Future<void> _chooseServerPlaylist(
   BuildContext context,
-  SubsonicClient server,
+  WritablePlaylistServer server,
   Track song,
 ) async {
-  late final lists = server.playlists();
+  bool allowed() => server.canAddToPlaylists && server.owns(song);
+  if (!allowed()) return;
+  late final lists = server.canEditPlaylists
+      ? server.playlists()
+      : Future.value(const <ServerPlaylist>[]);
   final choice = await showDialog<({ServerPlaylist? list})>(
     context: context,
     builder: (context) => AlertDialog(
@@ -88,10 +123,14 @@ Future<void> _chooseServerPlaylist(
             final editable = snapshot.requireData
                 .where(server.canEdit)
                 .toList();
+            final createRows = allowed() && server.canCreatePlaylist ? 1 : 0;
+            if (editable.isEmpty && createRows == 0) {
+              return const Center(child: Text('当前账号没有可写的服务器歌单。'));
+            }
             return ListView.builder(
-              itemCount: editable.length + 1,
+              itemCount: editable.length + createRows,
               itemBuilder: (context, i) {
-                if (i == 0) {
+                if (i < createRows) {
                   return ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.add_rounded),
@@ -99,7 +138,7 @@ Future<void> _chooseServerPlaylist(
                     onTap: () => Navigator.pop(context, (list: null)),
                   );
                 }
-                final item = editable[i - 1];
+                final item = editable[i - createRows];
                 return ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text(item.name),
@@ -121,13 +160,18 @@ Future<void> _chooseServerPlaylist(
       ],
     ),
   );
-  if (choice == null || !context.mounted) return;
+  if (choice == null || !context.mounted || !allowed()) return;
   final list = choice.list;
   if (list != null) {
+    if (!server.canEdit(list)) throw notWritableServerPlaylist;
     await server.addToPlaylist(list, song);
   } else {
+    if (!server.canCreatePlaylist) throw notWritableServerPlaylist;
     final name = await playlistName(context, remote: true);
     if (name == null || !context.mounted) return;
+    if (!allowed() || !server.canCreatePlaylist) {
+      throw notWritableServerPlaylist;
+    }
     await server.createPlaylist(name, song: song);
   }
   if (context.mounted) notice(context, '已加入服务器歌单');

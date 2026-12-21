@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../core/app_preferences.dart';
 import '../core/gateway.dart';
 import '../core/track.dart';
 import 'style.dart';
@@ -77,7 +78,9 @@ class _PlayerBackdropState extends State<PlayerBackdrop> {
   @override
   Widget build(BuildContext context) {
     final base = context.colors.surface;
-    final solid = MediaQuery.highContrastOf(context);
+    final solid =
+        MediaQuery.highContrastOf(context) ||
+        !context.prefs.dynamicPlayerBackdrop;
     final dark = context.colors.brightness == Brightness.dark;
     final duration = solid || MediaQuery.disableAnimationsOf(context)
         ? Duration.zero

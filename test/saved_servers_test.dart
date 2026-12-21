@@ -202,15 +202,23 @@ void main() {
         final query = request.url.queryParameters;
         final data = switch (query['api']) {
           'SYNO.API.Info' => {
-            for (final api in query['query']!.split(','))
-              api: {'path': 'entry.cgi'},
+            for (final entry in const {
+              'SYNO.API.Auth': 6,
+              'SYNO.AudioStation.Song': 2,
+              'SYNO.AudioStation.Search': 1,
+              'SYNO.AudioStation.Stream': 2,
+            }.entries)
+              entry.key: {'path': 'entry.cgi', 'maxVersion': entry.value},
           },
           'SYNO.API.Auth' => {'sid': 'fixture'},
           'SYNO.AudioStation.Song' => {'songs': []},
           _ => fail('unexpected API'),
         };
+        expect(request.url.toString(), isNot(contains('123456')));
         if (query['api'] == 'SYNO.API.Auth') {
           expect(request.bodyFields['otp_code'], '123456');
+        } else {
+          expect(request.body, isNot(contains('123456')));
         }
         return http.Response(jsonEncode({'success': true, 'data': data}), 200);
       }),

@@ -110,7 +110,9 @@ class _ImmersiveLinesState extends State<_ImmersiveLines> {
               line.text,
               textAlign: TextAlign.center,
               style: context.type.headlineSmall?.copyWith(
-                fontSize: MediaQuery.sizeOf(context).width > 680 ? 32 : 23,
+                fontSize:
+                    (MediaQuery.sizeOf(context).width > 680 ? 32 : 23) *
+                    context.prefs.lyricFontScale,
                 fontWeight: active ? FontWeight.w800 : FontWeight.w500,
                 color: color,
                 height: 1.42,
@@ -179,7 +181,7 @@ class _ImmersiveLinesState extends State<_ImmersiveLines> {
             right: 8,
             bottom: 8,
             child: IconButton.filledTonal(
-              tooltip: '回到当前句',
+              tooltip: context.l10n.backToCurrentLine,
               icon: const Icon(Icons.my_location_rounded),
               onPressed: _follow,
             ),

@@ -3,17 +3,19 @@ import 'dart:ui' show ImageFilter;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../core/desktop_panels.dart';
 import '../core/gateway.dart';
+import '../core/l10n.dart';
 import '../core/library.dart';
 import '../core/resume.dart';
 import '../core/service.dart';
 import '../core/song_pages.dart';
-import '../core/subsonic.dart';
-import '../core/music_server.dart';
+import '../core/music_server.dart' hide ServerCatalog;
 import '../core/track.dart';
 import '../core/webdav.dart';
 import '../playback/player.dart';
 import 'desktop_controls.dart';
+import 'downloads.dart';
 import 'listening_feature.dart';
 import 'local_collection.dart';
 import 'music_sidebar.dart';
@@ -36,12 +38,16 @@ class Shell extends StatefulWidget {
     required this.player,
     this.service,
     this.onSwitch,
+    this.onQuickSwitch,
+    this.desktopPanels,
   });
   final Library library;
   final Gateway gateway;
   final Player player;
   final ServiceProfile? service;
   final VoidCallback? onSwitch;
+  final VoidCallback? onQuickSwitch;
+  final DesktopPanels? desktopPanels;
   @override
   State<Shell> createState() => _ShellState();
 }
@@ -63,21 +69,44 @@ class _ShellState extends State<Shell> {
   bool _showIndex = false;
   int _preview = 0;
   bool get _wide => MediaQuery.sizeOf(context).width >= 760;
-  List<ServerSection> get _sections => [
-    if (_hasCatalog) ...[
+  List<ServerSection> get _sections {
+    final server = widget.gateway.server;
+    if (server is! LibraryServer) return const [];
+    return [
       ServerSection.songs,
-      ServerSection.playlists,
-      if (widget.gateway.server is SubsonicClient) ...[
-        ServerSection.stars,
+      if (server.playlistsAvailable) ServerSection.playlists,
+      if (server case StarredServer(starsAvailable: true)) ServerSection.stars,
+      if (server is CatalogServer && server.catalogAvailable) ...[
         ServerSection.albums,
         ServerSection.artists,
       ],
       ServerSection.local,
-    ],
-  ];
+    ];
+  }
+
   bool get _hasCatalog => widget.gateway.server is LibraryServer;
+  VoidCallback? get _openIndex {
+    final server = widget.gateway.server;
+    if (widget.service == null ||
+        (server is! LibraryServer && server is! IndexableServer)) {
+      return null;
+    }
+    return () => setState(() => _showIndex = true);
+  }
+
+  Widget _indexView() => ServerIndexView(
+    profile: widget.service!.key,
+    gateway: widget.gateway,
+    library: db,
+    player: player,
+    onBack: () => setState(() => _showIndex = false),
+  );
+
   late final _serverSongs = SongPages(widget.gateway.server as LibraryServer);
-  MusicSource get _defaultSource => widget.service?.source ?? MusicSource.local;
+  MusicSource get _defaultSource =>
+      widget.gateway.server?.source ??
+      widget.service?.source ??
+      MusicSource.local;
   late MusicSource _initialSource = _defaultSource;
   late final _dav = DavLocation(widget.gateway.server as WebDavClient);
   // Keep the same recommendations across player notifications and tab changes.
@@ -136,6 +165,8 @@ class _ShellState extends State<Shell> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final tabs = localizedMusicTabs(l10n);
     final width = MediaQuery.sizeOf(context).width;
     final wide = _wide;
     final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
@@ -149,7 +180,7 @@ class _ShellState extends State<Shell> {
                   selectedIndex: _page,
                   onDestinationSelected: _go,
                   destinations: [
-                    for (final tab in musicTabs)
+                    for (final tab in tabs)
                       NavigationDestination(
                         icon: Icon(tab.$2),
                         selectedIcon: Icon(tab.$3),
@@ -211,7 +242,12 @@ class _ShellState extends State<Shell> {
                               ),
                         ),
                       if (player.current != null)
-                        MiniPlayer(player, db, gateway: widget.gateway),
+                        MiniPlayer(
+                          player,
+                          db,
+                          gateway: widget.gateway,
+                          desktopPanels: widget.desktopPanels,
+                        ),
                     ],
                   ),
                 ),
@@ -224,17 +260,20 @@ class _ShellState extends State<Shell> {
   }
 
   Widget _header(bool wide) {
+    final l10n = context.l10n;
+    final tabs = localizedMusicTabs(l10n);
+    final locals = localizedLocalSections(l10n);
     final colors = context.colors;
     final home = _page == 0;
     final directory = widget.gateway.server is WebDavClient;
     final title = switch (_page) {
-      0 when directory => '文件夹',
-      0 => '现在就听',
+      0 when directory => l10n.folderTitle,
+      0 => l10n.listenNow,
       2 when wide && !_hasCatalog =>
         _collectionPage == 0
-            ? '全部音乐 · ${db.tracks.length}'
-            : localSections[_collectionPage].$1,
-      _ => musicTabs[_page].$1,
+            ? l10n.allMusicCount(db.tracks.length)
+            : locals[_collectionPage].$1,
+      _ => tabs[_page].$1,
     };
     final canImport =
         (_page == 2 && (!_hasCatalog || _section == ServerSection.local)) ||
@@ -247,6 +286,12 @@ class _ShellState extends State<Shell> {
             _page == 2 ||
             (wide && _page == 1 && service.kind == ServiceKind.meting));
     final search = home && !directory && widget.gateway.server != null;
+    final quick = widget.onQuickSwitch;
+    final compact =
+        !wide &&
+        quick != null &&
+        (MediaQuery.sizeOf(context).width < 365 ||
+            MediaQuery.textScalerOf(context).scale(14) > 20);
     return Padding(
       padding: EdgeInsets.only(top: wide ? 20 : 8, bottom: wide ? 18 : 10),
       child: Row(
@@ -266,11 +311,17 @@ class _ShellState extends State<Shell> {
                     ),
                   ),
           ),
-          if (canImport)
+          if (canImport && compact)
+            IconButton(
+              onPressed: _importAction,
+              tooltip: l10n.importLabel,
+              icon: const Icon(Icons.add_rounded),
+            )
+          else if (canImport)
             TextButton.icon(
               onPressed: _importAction,
               icon: const Icon(Icons.add_rounded),
-              label: const Text('导入'),
+              label: Text(l10n.importLabel),
             ),
           if (search && wide) ...[
             TextButton.icon(
@@ -282,20 +333,26 @@ class _ShellState extends State<Shell> {
               ),
               onPressed: () => _go(1),
               icon: const Icon(Icons.search_rounded, size: 20),
-              label: const Text('搜索曲库'),
+              label: Text(l10n.searchLibrary),
             ),
             const SizedBox(width: 10),
           ],
           if (_recent.isNotEmpty && (!home || directory))
             IconButton(
-              tooltip: '在线播放记录',
+              tooltip: l10n.onlineHistoryTooltip,
               icon: const Icon(Icons.history_rounded),
               onPressed: () => _showHistory(online: true),
             ),
+          if (quick != null)
+            IconButton(
+              onPressed: quick,
+              tooltip: l10n.quickSwitchService,
+              icon: const Icon(Icons.swap_calls_rounded),
+            ),
           if (widget.onSwitch != null)
             Tooltip(
-              message: '切换音乐服务',
-              child: showName
+              message: l10n.switchServiceTooltip,
+              child: showName && !compact
                   ? ConstrainedBox(
                       constraints: BoxConstraints(
                         maxWidth:
@@ -350,9 +407,20 @@ class _ShellState extends State<Shell> {
         db,
         service: widget.service,
         onSwitch: widget.onSwitch,
+        desktopPanels: widget.desktopPanels,
+        onDownloads: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => DownloadsPage(
+              library: db,
+              gateway: widget.gateway,
+              player: player,
+            ),
+          ),
+        ),
       );
     }
     if (_page == 0 && widget.gateway.server is WebDavClient) {
+      if (_showIndex) return _indexView();
       return WebDavBrowser(
         header: _savedOnline == null
             ? null
@@ -362,6 +430,7 @@ class _ShellState extends State<Shell> {
         player: player,
         library: db,
         onSearch: () => _go(1),
+        onIndex: _openIndex,
       );
     }
     if (_page == 0 && widget.gateway.server != null) return _serverHome();
@@ -370,7 +439,7 @@ class _ShellState extends State<Shell> {
         children: [
           if (!_wide) ...[
             ServerTabs(
-              extended: widget.gateway.server is SubsonicClient,
+              sections: _sections,
               selected: _section,
               onSelect: (section) => setState(() {
                 _showIndex = false;
@@ -381,23 +450,13 @@ class _ShellState extends State<Shell> {
           ],
           Expanded(
             child: switch (_section) {
-              ServerSection.songs when _showIndex => ServerIndexView(
-                profile: widget.service!.key,
-                gateway: widget.gateway,
-                library: db,
-                player: player,
-                onBack: () => setState(() => _showIndex = false),
-              ),
+              ServerSection.songs when _showIndex => _indexView(),
               ServerSection.songs => CustomScrollView(
                 key: const PageStorageKey('server-songs'),
                 slivers: [
                   ServerSongs(
                     pages: _serverSongs,
-                    onIndex:
-                        widget.gateway.server is SubsonicClient &&
-                            widget.service != null
-                        ? () => setState(() => _showIndex = true)
-                        : null,
+                    onIndex: _openIndex,
                     gateway: widget.gateway,
                     library: db,
                     player: player,
@@ -522,7 +581,7 @@ class _ShellState extends State<Shell> {
                   _sectionTitle('随机推荐'),
                   Wrap(
                     children: [
-                      if (widget.gateway.server is SubsonicClient)
+                      if (_sections.contains(ServerSection.albums))
                         TextButton.icon(
                           onPressed: _newestAlbums,
                           icon: const Icon(Icons.album_outlined),
@@ -646,8 +705,12 @@ class _ShellState extends State<Shell> {
                 ),
                 ListenableBuilder(
                   listenable: player,
-                  builder: (_, _) =>
-                      MiniPlayer(player, db, gateway: widget.gateway),
+                  builder: (_, _) => MiniPlayer(
+                    player,
+                    db,
+                    gateway: widget.gateway,
+                    desktopPanels: widget.desktopPanels,
+                  ),
                 ),
               ],
             ),

@@ -2,8 +2,8 @@ import 'dart:convert';
 
 import 'package:sqlite3/sqlite3.dart';
 
+import 'music_server.dart';
 import 'song_pages.dart';
-import 'subsonic.dart';
 import 'track.dart';
 
 typedef IndexStatus = ({int count, DateTime synced});
@@ -37,10 +37,10 @@ class ServerIndex {
     _snapshots.clear();
   }
 
-  IndexStatus? status(String profile, SubsonicClient client) {
+  IndexStatus? status(String profile, MusicServer client) {
     final row = _db.select(
       'SELECT total,synced FROM server_sync WHERE profile=? AND account=?',
-      [profile, client.scope],
+      [profile, client.accountScope],
     ).firstOrNull;
     if (row == null) return null;
     return (
@@ -49,17 +49,18 @@ class ServerIndex {
     );
   }
 
-  void clear(String profile, {SubsonicClient? client}) {
+  void clear(String profile, {MusicServer? client}) {
     ++_revision;
     final where = client == null ? 'profile=?' : 'profile=? AND account=?';
-    final args = [profile, if (client != null) client.scope];
+    final args = [profile, if (client != null) client.accountScope];
     _db.execute('SAVEPOINT forget_index');
     try {
       _db.execute('DELETE FROM server_index WHERE $where', args);
       _db.execute('DELETE FROM server_sync WHERE $where', args);
       _snapshots.removeWhere(
         (key, _) =>
-            key.$1 == profile && (client == null || key.$2 == client.scope),
+            key.$1 == profile &&
+            (client == null || key.$2 == client.accountScope),
       );
     } catch (_) {
       _db.execute('ROLLBACK TO forget_index');
@@ -69,8 +70,8 @@ class ServerIndex {
     }
   }
 
-  SongPages browse(String profile, SubsonicClient client, {String query = ''}) {
-    final scope = client.scope;
+  SongPages browse(String profile, MusicServer client, {String query = ''}) {
+    final scope = client.accountScope;
     final key = (profile, scope);
     final snapshot = _snapshots.putIfAbsent(key, Object.new);
     return SongPages.fromReader((offset) async {
@@ -87,7 +88,7 @@ class ServerIndex {
         for (final row in rows.take(100))
           Track.fromMap(
             jsonDecode(row['payload'] as String) as Map<String, dynamic>,
-            source: MusicSource.subsonic,
+            source: client.source,
           ),
       ];
       if (!songs.every(client.owns)) throw const MusicError('该索引不属于当前连接，请重新同步');
@@ -104,10 +105,13 @@ class ServerIndex {
   /// A cancelled, malformed or incomplete scan leaves the last index intact.
   Future<IndexChanges?> sync(
     String profile,
-    SubsonicClient client, {
+    MusicServer client, {
     required bool Function() cancelled,
     required void Function(int count) progress,
   }) async {
+    if (client is! LibraryServer && client is! IndexableServer) {
+      throw const MusicError('当前服务不支持本地曲库索引');
+    }
     if (_syncing) throw const MusicError('已有曲库正在同步，请稍后再试');
     final generation = _revision;
     bool stale() => _disposed || generation != _revision || cancelled();
@@ -116,20 +120,13 @@ class ServerIndex {
     try {
       _db.execute('''CREATE TEMP TABLE incoming_songs(
           id TEXT PRIMARY KEY, ordinal INTEGER, payload TEXT, terms TEXT)''');
-      var offset = 0;
       var count = 0;
-      while (!stale()) {
-        final page = await client.songPage(offset: offset);
-        if (stale()) return null;
-        if (page.nextOffset - offset != page.songs.length ||
-            (page.hasMore && page.nextOffset <= offset)) {
-          throw const MusicError('曲库分页不完整，已保留上次的索引');
-        }
+      void stageBatch(List<Track> songs, {bool ignoreDuplicates = false}) {
         final insert = _db.prepare(
           'INSERT OR IGNORE INTO incoming_songs VALUES(?,?,?,?)',
         );
         try {
-          for (final song in page.songs) {
+          for (final song in songs) {
             if (!client.owns(song)) throw const MusicError('曲目与当前账号不匹配');
             final payload = jsonEncode({
               'id': song.id,
@@ -139,6 +136,7 @@ class ServerIndex {
               'trackNumber': song.trackNumber,
               'discNumber': song.discNumber,
               'artworkId': song.artworkId,
+              if (song.lyricId != null) 'lyricId': song.lyricId,
               'durationMs': song.duration?.inMilliseconds,
               'fileFormat': song.fileFormat,
               'bitrateKbps': song.bitrateKbps,
@@ -151,6 +149,7 @@ class ServerIndex {
             ].join('\n').toLowerCase();
             insert.execute([song.id, count, payload, terms]);
             if (_db.updatedRows != 1) {
+              if (ignoreDuplicates) continue;
               throw const MusicError('服务器返回了重复歌曲，请稍后重新同步');
             }
             count++;
@@ -158,9 +157,34 @@ class ServerIndex {
         } finally {
           insert.dispose();
         }
+      }
+
+      if (client is IndexableServer) {
+        await client.scanIndex(
+          cancelled: stale,
+          onBatch: (songs) {
+            if (stale() || songs.isEmpty) return;
+            stageBatch(songs, ignoreDuplicates: true);
+            progress(count);
+          },
+        );
+        if (stale()) return null;
+        return _commit(profile, client.accountScope, count);
+      }
+
+      final library = client as LibraryServer;
+      var offset = 0;
+      while (!stale()) {
+        final page = await library.songPage(offset: offset);
+        if (stale()) return null;
+        if (page.nextOffset - offset != page.songs.length ||
+            (page.hasMore && page.nextOffset <= offset)) {
+          throw const MusicError('曲库分页不完整，已保留上次的索引');
+        }
+        stageBatch(page.songs);
         progress(count);
         if (stale()) return null;
-        if (!page.hasMore) return _commit(profile, client.scope, count);
+        if (!page.hasMore) return _commit(profile, client.accountScope, count);
         offset = page.nextOffset;
       }
       return null;

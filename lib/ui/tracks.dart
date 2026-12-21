@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import '../core/gateway.dart';
 import '../core/library.dart';
 import '../core/track.dart';
-import '../core/subsonic.dart';
+import '../core/music_server.dart';
 import '../playback/player.dart';
 import 'playlist_filter.dart';
 import 'style.dart';
@@ -345,9 +345,11 @@ class SongMenu extends StatelessWidget {
   final int? playlistId;
   final VoidCallback? onRemoveFromServer;
 
-  SubsonicClient? get _server {
+  MusicServer? get _server {
     final server = gateway?.server;
-    return server is SubsonicClient && server.owns(song) ? server : null;
+    return server != null && !server.closed && server.owns(song)
+        ? server
+        : null;
   }
 
   String get _addLabel =>
@@ -420,22 +422,37 @@ class SongMenu extends StatelessWidget {
           }
         case 'server-star':
           final server = _server;
-          if (server != null) await _toggleStar(context, server, song);
+          if (server is StarredServer && server.starsAvailable) {
+            await _toggleStar(context, server, song);
+          }
         case 'server-add':
           final server = _server;
-          if (server != null) {
+          if (server is WritablePlaylistServer && server.canAddToPlaylists) {
             await _chooseServerPlaylist(context, server, song);
           }
         case 'server-remove':
-          onRemoveFromServer?.call();
+          final server = _server;
+          if (server is WritablePlaylistServer &&
+              server.canAddToPlaylists &&
+              server.canEditPlaylists) {
+            onRemoveFromServer?.call();
+          }
         case 'add':
           await _add(context);
         case 'download':
-          await library.downloadTrack(
+          await library.startDownload(
             song,
-            (path) => gateway!.download(song, path),
+            (path, onProgress, token) => gateway!.download(
+              song,
+              path,
+              onProgress: onProgress,
+              token: token,
+            ),
           );
           if (context.mounted) notice(context, '已缓存「${song.title}」');
+        case 'download-cancel':
+          library.cancelDownload(song);
+          if (context.mounted) notice(context, '已取消下载「${song.title}」');
         case 'cache-remove':
           if (player.current?.key == song.key) await player.stop();
           await library.removeCache(song);
@@ -455,9 +472,10 @@ class SongMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cached = library.cachedPath(song) != null;
+    final downloading = library.downloading(song);
     return PopupMenuButton<String>(
       tooltip: '歌曲选项',
-      enabled: !library.importing && !library.downloading(song),
+      enabled: !library.importing,
       onSelected: (value) => _select(context, value),
       itemBuilder: (_) => [
         if (player is QueuePlayer) ...[
@@ -465,20 +483,24 @@ class SongMenu extends StatelessWidget {
           const PopupMenuItem(value: 'enqueue', child: Text('添加到队列')),
           const PopupMenuDivider(),
         ],
-        if (_server case final server?) ...[
+        if (_server case final StarredServer server when server.starsAvailable)
           PopupMenuItem(
             value: 'server-star',
             child: Text(server.isStarred(song) ? '取消服务器收藏' : '收藏到服务器'),
           ),
+        if (_server case final WritablePlaylistServer server
+            when server.canAddToPlaylists) ...[
           const PopupMenuItem(value: 'server-add', child: Text('加入服务器歌单')),
-          if (onRemoveFromServer != null)
+          if (server.canEditPlaylists && onRemoveFromServer != null)
             const PopupMenuItem(
               value: 'server-remove',
               child: Text('从服务器歌单移除'),
             ),
         ],
         PopupMenuItem(value: 'add', child: Text(_addLabel)),
-        if (song.source != MusicSource.local &&
+        if (downloading)
+          const PopupMenuItem(value: 'download-cancel', child: Text('取消下载'))
+        else if (song.source != MusicSource.local &&
             !cached &&
             gateway?.canAccess(song) == true)
           const PopupMenuItem(value: 'download', child: Text('下载缓存')),

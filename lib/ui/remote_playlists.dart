@@ -48,7 +48,7 @@ class ServerStars extends StatefulWidget {
 }
 
 class _ServerStarsState extends State<ServerStars> {
-  SubsonicClient get _client => widget.gateway.server as SubsonicClient;
+  StarredServer get _client => widget.gateway.server as StarredServer;
   late Future<List<Track>> _songs = _client.starredSongs();
 
   @override
@@ -92,7 +92,7 @@ class _ServerStarsState extends State<ServerStars> {
       Expanded(
         child: _playlistContent<Track>(
           _songs,
-          '还没有收藏歌曲，可以在歌曲选项里选择「收藏到服务器」。',
+          _client.ratingNotice ?? '还没有收藏歌曲，可以在歌曲选项里选择「收藏到服务器」。',
           (songs) => [
             SliverToBoxAdapter(
               child: Wrap(

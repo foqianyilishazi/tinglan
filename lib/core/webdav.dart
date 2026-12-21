@@ -20,6 +20,12 @@ const _properties =
     '</d:prop></d:propfind>';
 const _invalidListing = MusicError('未收到有效的 WebDAV 目录，请检查音乐目录地址');
 const _outside = MusicError('该路径不属于当前 WebDAV 音乐目录');
+const _indexLimit = MusicError('WebDAV 曲库过大或目录过深，请选择更小的音乐目录');
+const _maxIndexDepth = 64;
+const _maxIndexFolders = 10000;
+const _maxIndexSongs = 100000;
+const _maxIndexPath = 4096;
+const _indexBatchSize = 100;
 const _audio = {
   'mp3',
   'flac',
@@ -35,10 +41,13 @@ const _images = ['jpg', 'jpeg', 'png', 'webp'];
 const _playlists = {'m3u', 'm3u8'};
 final _control = RegExp(r'[\x00-\x1f\x7f-\x9f]');
 final _escaped = RegExp(r'(?:%[0-9a-fA-F]{2})+');
-final _ok = RegExp(r'^HTTP/\d+(?:\.\d+)?\s+2\d\d(?:\s|$)');
+final _parentSegment = RegExp(r'(?:^|/)(?:\.|%2[eE]){2}(?:/|$)');
+final _ok = RegExp(r'^HTTP/\d+(?:\.\d+)?\s+(2\d\d)(?:\s|$)');
+final _nextPage = RegExp(r'\brel\s*=\s*"?next\b', caseSensitive: false);
 
-/// Directory navigation is explicit. Never send Depth: infinity to a NAS.
-class WebDavClient extends MusicServer {
+/// All navigation, including an explicit index sync, reads just one level
+/// per request. Never send Depth: infinity to a NAS.
+class WebDavClient extends MusicServer implements IndexableServer {
   WebDavClient({
     required Uri base,
     required String username,
@@ -65,6 +74,10 @@ class WebDavClient extends MusicServer {
   final Uri base;
   final ServerHttp _http;
   late final String _scope;
+  @override
+  MusicSource get source => MusicSource.webdav;
+  @override
+  bool get closed => _http.closed;
   @override
   String get accountScope => _scope;
   late final Map<String, String> _headers;
@@ -95,7 +108,7 @@ class WebDavClient extends MusicServer {
     return _list(target);
   }
 
-  Future<WebDavListing> _list(Uri folder) async {
+  Future<WebDavListing> _list(Uri folder, {bool indexing = false}) async {
     final request = http.Request('PROPFIND', folder)
       ..headers.addAll(_headers)
       ..headers.addAll({
@@ -105,14 +118,74 @@ class WebDavClient extends MusicServer {
       ..body = _properties;
     final response = await _http.send(request, ok: const {200, 207});
     final data = response.bodyBytes;
+    if (indexing) {
+      final headers = response.headers;
+      final length = headers['content-length'];
+      // The HTTP client may have decompressed an encoded body already.
+      if (headers.containsKey('content-range') ||
+          _nextPage.hasMatch(headers['link'] ?? '') ||
+          (length != null &&
+              (headers['content-encoding'] ?? 'identity').toLowerCase() ==
+                  'identity' &&
+              int.tryParse(length) != data.length)) {
+        throw _invalidListing;
+      }
+    }
     final root = base;
     final scope = _scope;
     // Large XML trees can stall the UI for many frames. Keep credentials
     // and the HTTP client out of the worker isolate.
     if (data.length > 96 * 1024) {
-      return Isolate.run(() => _parse(data, root, folder, scope));
+      return Isolate.run(() => _parse(data, root, folder, scope, indexing));
     }
-    return _parse(data, root, folder, scope);
+    return _parse(data, root, folder, scope, indexing);
+  }
+
+  // Unlike interactive search, a successful return authorizes ServerIndex
+  // to remove missing songs. Never reuse ping's snapshot, skip a failed
+  // directory or treat a limit as the end of the library.
+  @override
+  Future<void> scanIndex({
+    required bool Function() cancelled,
+    required void Function(List<Track> songs) onBatch,
+  }) async {
+    final clock = Stopwatch()..start();
+    bool stopped() {
+      if (cancelled()) return true;
+      if (closed) throw const MusicError('音乐服务已断开');
+      if (clock.elapsed >= const Duration(minutes: 30)) throw _indexLimit;
+      return false;
+    }
+
+    final pending = [base];
+    final seen = {base};
+    final rootDepth = _parts(base).length;
+    var count = 0;
+    for (var i = 0; i < pending.length; i++) {
+      if (stopped()) return;
+      final listing = await _list(pending[i], indexing: true);
+      if (stopped()) return;
+      for (final folder in listing.folders) {
+        if (!seen.add(folder.uri)) continue;
+        if (seen.length > _maxIndexFolders ||
+            folder.uri.path.length > _maxIndexPath ||
+            _parts(folder.uri).length - rootDepth > _maxIndexDepth) {
+          throw _indexLimit;
+        }
+        pending.add(folder.uri);
+      }
+      // Each canonical directory is read once and _parse deduplicates its
+      // direct children, so we don't have to keep every song ID in memory.
+      final songs = listing.songs;
+      count += songs.length;
+      if (count > _maxIndexSongs) throw _indexLimit;
+      for (var start = 0; start < songs.length; start += _indexBatchSize) {
+        onBatch(songs.skip(start).take(_indexBatchSize).toList());
+        // Let cancellation and connection changes run even in huge folders.
+        await Future<void>.delayed(Duration.zero);
+        if (stopped()) return;
+      }
+    }
   }
 
   @override
@@ -225,10 +298,17 @@ class WebDavClient extends MusicServer {
 
   Future<http.Response?> _sidecar(Track track, String? name, bool image) async {
     final file = _uri(track);
-    if (file == null || name == null || !_validName(name)) return null;
-    if (image ? !_images.contains(_ext(name)) : _ext(name) != 'lrc') {
-      return null;
+    if (file == null) return null;
+    if (!image) {
+      // Older index entries can lack a sidecar ID. Only derive the sibling
+      // from the verified file, never from a display title or remote URL.
+      final audio = file.pathSegments.last;
+      final sibling = '${audio.substring(0, audio.lastIndexOf('.'))}.lrc';
+      name ??= sibling;
+      if (name.toLowerCase() != sibling.toLowerCase()) return null;
     }
+    if (name == null || !_validName(name)) return null;
+    if (image && !_images.contains(_ext(name))) return null;
     final parts = file.pathSegments.toList()..last = name;
     final request = http.Request('GET', file.replace(pathSegments: parts))
       ..headers.addAll(_headers);
@@ -277,15 +357,23 @@ String _ext(String name) {
 String _fileId(String scope, Iterable<String> path) =>
     '$scope:${path.map(Uri.encodeComponent).join('/')}';
 
-Track _track(String id, String stem, String album, {String? art, String? lrc}) {
+Track _track(
+  String id,
+  String stem,
+  List<String> folders, {
+  String rootAlbum = '',
+  String? art,
+  String? lrc,
+}) {
   final split = stem.indexOf(' - ');
+  final artist = folders.length >= 2 ? folders[folders.length - 2] : '未知歌手';
   return Track(
     source: MusicSource.webdav,
     id: id,
     fileFormat: _ext(id),
     title: split > 0 ? stem.substring(split + 3).trim() : stem,
-    artist: split > 0 ? stem.substring(0, split).trim() : '未知歌手',
-    album: album,
+    artist: split > 0 ? stem.substring(0, split).trim() : artist,
+    album: folders.lastOrNull ?? rootAlbum,
     artworkId: art,
     lyricId: lrc,
   );
@@ -315,7 +403,7 @@ List<Track> _parsePlaylist(
     final id = _fileId(scope, path);
     final name = path.removeLast();
     final stem = name.substring(0, name.lastIndexOf('.'));
-    songs.add(_track(id, stem, path.lastOrNull ?? album));
+    songs.add(_track(id, stem, path, rootAlbum: album));
     if (songs.length > 20000) throw const MusicError('M3U 播放列表过大，请拆分后重试');
   }
   return songs;
@@ -380,7 +468,13 @@ Uri _directory(Uri uri) {
 XmlElement? _child(XmlElement el, String name) =>
     el.getElement(name, namespace: 'DAV:');
 
-WebDavListing _parse(Uint8List data, Uri root, Uri folder, String scope) {
+WebDavListing _parse(
+  Uint8List data,
+  Uri root,
+  Uri folder,
+  String scope,
+  bool indexing,
+) {
   XmlElement multi;
   try {
     final text = utf8.decode(data);
@@ -394,15 +488,39 @@ WebDavListing _parse(Uint8List data, Uri root, Uri folder, String scope) {
   if (multi.name.local != 'multistatus' || multi.name.namespaceUri != 'DAV:') {
     throw _invalidListing;
   }
+  if (indexing &&
+      multi.childElements.any(
+        (e) =>
+            e.name.namespaceUri == 'DAV:' &&
+            !const {
+              'response',
+              'responsedescription',
+              'sync-token',
+            }.contains(e.name.local),
+      )) {
+    throw _invalidListing;
+  }
   final parent = _parts(folder);
   final files = <String>{};
   final folders = <String, Uri>{};
   var collection = false;
   for (final row in multi.findElements('response', namespace: 'DAV:')) {
+    // A 207 can contain individual failures, including 507 for a partial
+    // listing. Browsing can show the rest, but a sync must not commit it.
+    if (indexing &&
+        (_child(row, 'status') != null ||
+            _child(row, 'error') != null ||
+            row.findElements('href', namespace: 'DAV:').length != 1)) {
+      throw _invalidListing;
+    }
     final href = _child(row, 'href')?.innerText.trim();
-    if (href == null ||
-        href.isEmpty ||
-        href.contains('\\') ||
+    if (href == null || href.isEmpty) {
+      if (indexing) throw _invalidListing;
+      continue;
+    }
+    // Reject parent references before Uri.resolve can normalize them away.
+    if (href.contains('\\') ||
+        _parentSegment.hasMatch(href) ||
         _control.hasMatch(href)) {
       continue;
     }
@@ -412,6 +530,7 @@ WebDavListing _parse(Uint8List data, Uri root, Uri folder, String scope) {
       if (!safeServerUri(uri) || uri.origin != root.origin || uri.hasQuery) {
         continue;
       }
+      if (indexing && uri.path.length > _maxIndexPath) throw _indexLimit;
       parts = _parts(uri);
     } on FormatException {
       continue;
@@ -425,17 +544,19 @@ WebDavListing _parse(Uint8List data, Uri root, Uri folder, String scope) {
       continue;
     }
     final self = parts.length == parent.length;
-    final props = row
-        .findElements('propstat', namespace: 'DAV:')
-        .where((p) => _ok.hasMatch(_child(p, 'status')?.innerText.trim() ?? ''))
-        .map((p) => _child(p, 'prop'))
-        .whereType<XmlElement>();
-    final resource = props
-        .map((p) => _child(p, 'resourcetype'))
-        .whereType<XmlElement>()
-        .firstOrNull;
+    XmlElement? resource;
+    for (final stat in row.findElements('propstat', namespace: 'DAV:')) {
+      final status = _child(stat, 'status')?.innerText.trim() ?? '';
+      final success = _ok.firstMatch(status);
+      if (indexing && (success?[1] != '200' || _child(stat, 'error') != null)) {
+        throw _invalidListing;
+      }
+      if (success == null) continue;
+      final prop = _child(stat, 'prop');
+      if (prop != null) resource ??= _child(prop, 'resourcetype');
+    }
     if (resource == null) {
-      if (self) throw _invalidListing;
+      if (self || indexing) throw _invalidListing;
       continue;
     }
     final directory = _child(resource, 'collection') != null;
@@ -447,8 +568,12 @@ WebDavListing _parse(Uint8List data, Uri root, Uri folder, String scope) {
     final name = parts.last;
     if (name.startsWith('.')) continue;
     if (directory) {
+      if (indexing && files.contains(name)) throw _invalidListing;
       folders[name] = root.replace(pathSegments: [...parts, '']);
     } else {
+      if (indexing && (folders.containsKey(name) || href.endsWith('/'))) {
+        throw _invalidListing;
+      }
       files.add(name);
     }
   }
@@ -463,7 +588,7 @@ WebDavListing _parse(Uint8List data, Uri root, Uri folder, String scope) {
   }
 
   final art = cover('cover') ?? cover('folder');
-  final relative = parent.skip(_parts(root).length);
+  final relative = parent.skip(_parts(root).length).toList();
   final songs = <Track>[];
   final playlists = <ServerPlaylist>[];
   for (final name in files.toList()..sort()) {
@@ -479,7 +604,8 @@ WebDavListing _parse(Uint8List data, Uri root, Uri folder, String scope) {
       _track(
         id,
         stem,
-        parent.lastOrNull ?? '',
+        relative,
+        rootAlbum: indexing ? '' : parent.lastOrNull ?? '',
         art: cover(stem.toLowerCase()) ?? art,
         lrc: lookup['${stem.toLowerCase()}.lrc'],
       ),

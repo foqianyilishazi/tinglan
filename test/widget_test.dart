@@ -759,8 +759,15 @@ void main() {
       Map song(int i) => {'id': 'song_$i', 'title': titles[i]};
       final data = switch (params['api']) {
         'SYNO.API.Info' => {
-          for (final api in params['query']!.split(','))
-            if (!api.endsWith('.Cover')) api: {'path': 'entry.cgi'},
+          // Legacy DSM: login v6, read-only Playlist v2, no privilege API.
+          for (final entry in const {
+            'SYNO.API.Auth': 6,
+            'SYNO.AudioStation.Song': 2,
+            'SYNO.AudioStation.Search': 1,
+            'SYNO.AudioStation.Playlist': 2,
+            'SYNO.AudioStation.Stream': 2,
+          }.entries)
+            entry.key: {'path': 'entry.cgi', 'maxVersion': entry.value},
         },
         'SYNO.API.Auth' => {'sid': 'fixture'},
         'SYNO.AudioStation.Song' => {

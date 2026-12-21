@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../core/connections.dart';
+import '../core/desktop_panels.dart';
 import '../core/service.dart';
 import '../core/track.dart';
 import '../playback/player.dart';
 import 'connection_form.dart';
+import 'quick_switch.dart';
 import 'saved_servers.dart';
 import 'service_picker.dart';
 import 'shell.dart';
@@ -19,11 +21,13 @@ class ServiceHome extends StatefulWidget {
     required this.services,
     required this.player,
     required this.onLeave,
+    this.desktopPanels,
   });
 
   final ClientConnections services;
   final Player player;
   final Future<void> Function() onLeave;
+  final DesktopPanels? desktopPanels;
 
   @override
   State<ServiceHome> createState() => _ServiceHomeState();
@@ -117,6 +121,7 @@ class _ServiceHomeState extends State<ServiceHome> {
         gateway: result.gateway,
         startup: access,
       ));
+      widget.desktopPanels?.onGatewayChanged();
       setState(() => _opening = null);
       return;
     } on MusicError catch (e) {
@@ -184,6 +189,7 @@ class _ServiceHomeState extends State<ServiceHome> {
       // The user can also forget a profile and return without connecting.
       if (connection != null) {
         services.enter(connection);
+        widget.desktopPanels?.onGatewayChanged();
       } else if (opening != null) {
         _clearStartup();
       }
@@ -205,12 +211,105 @@ class _ServiceHomeState extends State<ServiceHome> {
       await widget.onLeave();
       if (mounted) {
         setState(widget.services.leave);
+        widget.desktopPanels?.onGatewayChanged();
         _clearStartup();
       }
     } catch (_) {
       if (mounted) notice(context, '未能停止播放，请重试');
     } finally {
       _changing = false;
+    }
+  }
+
+  Future<void> _quickSwitch() async {
+    final active = widget.services.current;
+    if (_changing || active == null) return;
+    final services = widget.services;
+    final target = await showQuickSwitchSheet(
+      context,
+      current: active.profile,
+      saved: services.library.savedProfiles,
+    );
+    if (!mounted || target == null || _changing) return;
+    _changing = true;
+    FocusManager.instance.primaryFocus?.unfocus();
+    MusicConnection? connection;
+    try {
+      if (target.kind == ServiceKind.local) {
+        connection = await services.probe(ServiceProfile.local);
+      } else {
+        final canAutoProbe =
+            (target.rememberLogin && services.logins.available) ||
+            (!target.rememberLogin && StartupAccess.direct.supports(target));
+        String? fallbackHint;
+        var fillLogin = true;
+        if (canAutoProbe) {
+          final outcome = await probeQuickSwitch(
+            context,
+            services: services,
+            target: target,
+          );
+          if (!mounted) {
+            if (outcome case QuickProbeConnected(connection: final ready)) {
+              ready.gateway.close();
+            }
+            return;
+          }
+          switch (outcome) {
+            case null:
+              return;
+            case QuickProbeConnected(connection: final ready):
+              connection = ready;
+            case QuickProbeFallback(:final hint, fillLogin: final fill):
+              fallbackHint = hint;
+              fillLogin = fill;
+          }
+        } else {
+          fallbackHint = '验证连接后将切换到此服务，取消则保持当前播放。';
+        }
+        if (connection == null) {
+          connection = await Navigator.of(context).push<MusicConnection>(
+            MaterialPageRoute(
+              builder: (_) => ConnectionForm(
+                kind: target.kind,
+                services: services,
+                selected: target,
+                fillLogin: fillLogin,
+                startupHint: fallbackHint,
+              ),
+            ),
+          );
+          if (!mounted) {
+            connection?.gateway.close();
+            return;
+          }
+          if (connection == null) return;
+        }
+      }
+      // End the previous session before entering the new service so online
+      // history saves against the service that produced the playback queue.
+      try {
+        await widget.onLeave();
+      } catch (_) {
+        connection.gateway.close();
+        if (mounted) notice(context, '未能停止当前播放，已保留原服务');
+        return;
+      }
+      if (!mounted) {
+        connection.gateway.close();
+        return;
+      }
+      services.enter(connection);
+      widget.desktopPanels?.onGatewayChanged();
+    } on MusicError catch (e) {
+      connection?.gateway.close();
+      if (mounted) notice(context, e.message);
+    } catch (_) {
+      connection?.gateway.close();
+      if (mounted) notice(context, '无法切换音乐服务，请检查本机存储空间');
+    } finally {
+      _changing = false;
+      if (mounted) setState(() {});
     }
   }
 
@@ -288,12 +387,20 @@ class _ServiceHomeState extends State<ServiceHome> {
         onPrivacy: _privacy,
       );
     }
+    final hasOther =
+        services.library.savedProfiles.any(
+          (p) => p.key != current.profile.key,
+        ) ||
+        current.profile.kind != ServiceKind.local;
     return Shell(
+      key: ValueKey(current.gateway),
       library: services.library,
       player: widget.player,
       gateway: current.gateway,
       service: current.profile,
       onSwitch: _leave,
+      onQuickSwitch: hasOther ? _quickSwitch : null,
+      desktopPanels: widget.desktopPanels,
     );
   }
 }

@@ -85,6 +85,21 @@ void main() {
     expect(player.duration, local.duration);
   });
 
+  test('applyDefaultRepeat 仅在空闲未播放时应用默认循环模式，播放中不覆盖当前模式', () async {
+    expect(player.repeat, RepeatMode.off);
+    handler.applyDefaultRepeat(RepeatMode.shuffle);
+    expect(player.repeat, RepeatMode.shuffle);
+    handler.applyDefaultRepeat(RepeatMode.all);
+    expect(player.repeat, RepeatMode.all);
+
+    await player.start(songs, 0);
+    expect(player.current, local);
+    expect(player.repeat, RepeatMode.all);
+
+    handler.applyDefaultRepeat(RepeatMode.one);
+    expect(player.repeat, RepeatMode.all);
+  });
+
   testWidgets('续播记录按播放状态、低频定时和生命周期保存，冷启动不清空也不播放', (tester) async {
     final home = Directory.systemTemp.createTempSync('openm-history-');
     addTearDown(() => home.deleteSync(recursive: true));
@@ -663,6 +678,80 @@ void main() {
     expect(player.error, isNull);
     expect(player.playing, isTrue);
     expect(resolved, [remote, remote, remote]);
+  });
+
+  test('断流后进度与系统一致，重试解析失败后再按播放仍从断点恢复', () async {
+    const point = Duration(seconds: 23);
+    final positions = <Duration>[];
+    final subscription = player.positionStream.listen(positions.add);
+    addTearDown(subscription.cancel);
+    await player.start(songs, 1);
+    audio.position = point;
+    audio.emit(ProcessingState.idle, errorCode: 1);
+    await flush();
+    expect(player.position, point);
+    expect(positions.last, point);
+    expect(handler.playbackState.value.updatePosition, point);
+    expect(player.playing, isFalse);
+    resolve = (_) async => throw const MusicError('暂无音源');
+    await player.toggle();
+    expect(player.position, point);
+    resolve = (track) async => source(track);
+    await handler.play();
+    expect(audio.initialPositions.last, point);
+    expect(resolved, [remote, remote, remote]);
+    expect(player.playing, isTrue);
+    expect(player.error, isNull);
+  });
+
+  test('重试同曲保留播完暂停，不自动播放下一首', () async {
+    await player.start(songs, 0);
+    handler.setSleepTimer(afterTrack: true);
+    audio.position = const Duration(seconds: 12);
+    audio.emit(ProcessingState.idle, errorCode: 1);
+    await flush();
+    await player.toggle();
+    expect(handler.sleepAfterTrack, isTrue);
+    audio.emit(ProcessingState.completed);
+    await flush();
+    expect(player.playing, isFalse);
+    expect(handler.sleepAfterTrack, isFalse);
+    expect(resolved, [local, local]);
+  });
+
+  test('原生错误清零时使用最近进度，回拖后不沿用更晚的断点', () async {
+    await player.start(songs, 1);
+    audio.tick(const Duration(seconds: 35));
+    await flush();
+    await player.seek(const Duration(seconds: 8));
+    audio.position = Duration.zero;
+    audio.emit(ProcessingState.idle, errorCode: 1);
+    await flush();
+    await player.toggle();
+    expect(audio.initialPositions.last, const Duration(seconds: 8));
+  });
+
+  test('错误断点不跨队列项，越界、停止与重新选曲均从零开始', () async {
+    await player.start([remote, remote], 0);
+    audio.position = const Duration(seconds: 15);
+    audio.plays.single.completeError(StateError(secret));
+    await flush();
+    expect(player.position.inSeconds, 15);
+    await player.skipToNext();
+    expect(player.index, 1);
+    expect(audio.initialPositions.last, Duration.zero);
+    audio.position = minute;
+    audio.emit(ProcessingState.idle, errorCode: 1);
+    await flush();
+    await player.toggle();
+    expect(audio.initialPositions.last, Duration.zero);
+    audio.position = const Duration(seconds: 12);
+    audio.emit(ProcessingState.idle, errorCode: 1);
+    await flush();
+    await player.stop();
+    expect(player.position, Duration.zero);
+    await player.start(songs, 1);
+    expect(audio.initialPositions.last, Duration.zero);
   });
 
   test('异步 play 和播放器运行时错误都可重试，不跳曲或泄露地址', () async {

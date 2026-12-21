@@ -1,44 +1,122 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import '../core/app_preferences.dart';
 import '../core/gateway.dart';
+import '../core/l10n.dart';
 import '../core/track.dart';
 
-ThemeData playerTheme(Brightness brightness) {
+double _contrastRatio(Color a, Color b) {
+  final l1 = a.computeLuminance();
+  final l2 = b.computeLuminance();
+  final bright = math.max(l1, l2);
+  final dark = math.min(l1, l2);
+  return (bright + 0.05) / (dark + 0.05);
+}
+
+/// Ensure accent colors stay legible even on saturated custom canvas surfaces.
+Color _legibleAccent(Color accent, Color surface, bool dark) {
+  if (_contrastRatio(accent, surface) >= 3.2) return accent;
+  final target = dark ? const Color(0xfff5f8ff) : const Color(0xff101828);
+  for (final step in const [0.18, 0.34, 0.5, 0.66]) {
+    final candidate = Color.lerp(accent, target, step)!;
+    if (_contrastRatio(candidate, surface) >= 3.4) return candidate;
+  }
+  return Color.lerp(accent, target, 0.72)!;
+}
+
+ThemeData playerTheme(
+  Brightness brightness, {
+  AppThemePreset preset = AppThemePreset.ocean,
+  Color? backgroundColor,
+}) {
   final dark = brightness == Brightness.dark;
-  final paper = dark ? const Color(0xff111216) : const Color(0xfffcfcfe);
-  final accent = dark ? const Color(0xff90bcff) : const Color(0xff2857ed);
-  final panel = dark ? const Color(0xff1c1e24) : Colors.white;
+  final customBg = backgroundColor == null
+      ? null
+      : Color(backgroundColor.toARGB32() | 0xff000000);
+  final isDefaultOcean = preset == AppThemePreset.ocean && customBg == null;
+
+  final paper = customBg ?? (dark ? preset.darkSurface : preset.lightSurface);
+  final rawAccent = dark ? preset.darkPrimary : preset.lightPrimary;
+  final accent = customBg == null
+      ? rawAccent
+      : _legibleAccent(rawAccent, paper, dark);
+  final onPrimary =
+      ThemeData.estimateBrightnessForColor(accent) == Brightness.dark
+      ? Colors.white
+      : const Color(0xff061633);
+
+  final Color panel;
+  final Color container;
+  final Color containerHigh;
+  final Color containerHighest;
+  final Color onSurface;
+  final Color onSurfaceVariant;
+  final Color outlineVariant;
+  final Color primaryContainer;
+  final Color onPrimaryContainer;
+
+  if (isDefaultOcean) {
+    panel = dark ? const Color(0xff1c1e24) : Colors.white;
+    container = dark ? const Color(0xff252730) : const Color(0xffedf0f6);
+    containerHigh = dark ? const Color(0xff2b2e38) : const Color(0xfff3f5fa);
+    containerHighest = dark ? const Color(0xff333743) : const Color(0xffe6e9f2);
+    onSurface = dark ? const Color(0xfff2f7ff) : const Color(0xff151721);
+    onSurfaceVariant = dark ? const Color(0xffb7bbc8) : const Color(0xff5b6274);
+    outlineVariant = dark ? const Color(0xff363944) : const Color(0xffe3e5ed);
+    primaryContainer = dark
+        ? preset.darkPrimaryContainer
+        : preset.lightPrimaryContainer;
+    onPrimaryContainer = dark
+        ? preset.darkOnPrimaryContainer
+        : preset.lightOnPrimaryContainer;
+  } else if (dark) {
+    panel = Color.lerp(paper, Colors.white, 0.068)!;
+    container = Color.lerp(paper, Colors.white, 0.115)!;
+    containerHigh = Color.lerp(paper, Colors.white, 0.16)!;
+    containerHighest = Color.lerp(paper, Colors.white, 0.21)!;
+    onSurface = const Color(0xfff2f7ff);
+    onSurfaceVariant = Color.lerp(onSurface, paper, 0.28)!;
+    outlineVariant = Color.lerp(paper, Colors.white, 0.19)!;
+    primaryContainer = customBg == null
+        ? preset.darkPrimaryContainer
+        : Color.lerp(paper, accent, 0.24)!;
+    onPrimaryContainer = preset.darkOnPrimaryContainer;
+  } else {
+    panel = paper.computeLuminance() > 0.94
+        ? Colors.white
+        : Color.lerp(paper, Colors.white, 0.62)!;
+    container = Color.lerp(paper, const Color(0xff182032), 0.055)!;
+    containerHigh = Color.lerp(paper, const Color(0xff182032), 0.085)!;
+    containerHighest = Color.lerp(paper, const Color(0xff182032), 0.125)!;
+    onSurface = const Color(0xff151721);
+    onSurfaceVariant = Color.lerp(onSurface, paper, 0.34)!;
+    outlineVariant = Color.lerp(paper, const Color(0xff151721), 0.13)!;
+    primaryContainer = customBg == null
+        ? preset.lightPrimaryContainer
+        : Color.lerp(paper, accent, 0.16)!;
+    onPrimaryContainer = preset.lightOnPrimaryContainer;
+  }
+
   final scheme =
       ColorScheme.fromSeed(
-        seedColor: const Color(0xff285bfa),
+        seedColor: preset.seed,
         brightness: brightness,
       ).copyWith(
         primary: accent,
-        onPrimary: dark ? const Color(0xff061633) : Colors.white,
-        primaryContainer: dark
-            ? const Color(0xff213864)
-            : const Color(0xffdfeaff),
-        onPrimaryContainer: dark
-            ? const Color(0xffdceaff)
-            : const Color(0xff1746c4),
-        secondary: dark ? const Color(0xff5fe1d4) : const Color(0xff007878),
+        onPrimary: onPrimary,
+        primaryContainer: primaryContainer,
+        onPrimaryContainer: onPrimaryContainer,
+        secondary: dark ? preset.darkSecondary : preset.lightSecondary,
         surface: paper,
         surfaceContainerLowest: panel,
         surfaceContainerLow: panel,
-        surfaceContainer: dark
-            ? const Color(0xff252730)
-            : const Color(0xffedf0f6),
-        surfaceContainerHigh: dark
-            ? const Color(0xff2b2e38)
-            : const Color(0xfff3f5fa),
-        onSurface: dark ? const Color(0xfff2f7ff) : const Color(0xff151721),
-        onSurfaceVariant: dark
-            ? const Color(0xffb7bbc8)
-            : const Color(0xff5b6274),
-        outlineVariant: dark
-            ? const Color(0xff363944)
-            : const Color(0xffe3e5ed),
+        surfaceContainer: container,
+        surfaceContainerHigh: containerHigh,
+        surfaceContainerHighest: containerHighest,
+        onSurface: onSurface,
+        onSurfaceVariant: onSurfaceVariant,
+        outlineVariant: outlineVariant,
       );
   final outline = OutlineInputBorder(
     borderRadius: BorderRadius.circular(17),
@@ -47,9 +125,40 @@ ThemeData playerTheme(Brightness brightness) {
   return ThemeData(
     colorScheme: scheme,
     scaffoldBackgroundColor: paper,
+    canvasColor: paper,
     appBarTheme: AppBarTheme(
       backgroundColor: paper,
+      foregroundColor: scheme.onSurface,
       surfaceTintColor: Colors.transparent,
+    ),
+    cardTheme: CardThemeData(
+      color: panel,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: panel,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: panel,
+      surfaceTintColor: Colors.transparent,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: panel,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
     ),
     dividerTheme: DividerThemeData(
       thickness: .7,
@@ -149,7 +258,7 @@ class Wordmark extends StatelessWidget {
         BrandMark(size: size),
         SizedBox(width: size * .28),
         Text(
-          '听澜',
+          context.l10n.appName,
           style: TextStyle(
             fontSize: size * .68,
             color: color ?? context.colors.onSurface,
@@ -206,7 +315,7 @@ class _CoverState extends State<Cover> {
     final track = widget.track;
     if (track.source == MusicSource.local ||
         service == null ||
-        !service.canAccess(track)) {
+        !service.canAccessArtwork(track)) {
       _source = null;
       _art = null;
       return;

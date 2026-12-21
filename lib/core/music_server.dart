@@ -4,14 +4,18 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:http/http.dart' as http;
 
 import 'track.dart';
 
 /// An authenticated music library, kept only for the selected session.
 abstract class MusicServer {
+  MusicSource get source;
+
   /// Stable digest of the authenticated identity, available after ping().
   String get accountScope;
+  bool get closed => false;
   void close() {}
   Future<void> ping();
   Future<List<Track>> randomSongs();
@@ -38,10 +42,32 @@ class ServerPlaylist {
   final int? songCount;
 }
 
+typedef ServerSongPage = ({List<Track> songs, int nextOffset, bool hasMore});
+typedef ServerArtist = ({
+  String id,
+  String name,
+  String? coverArt,
+  int? albumCount,
+});
+typedef ServerAlbum = ({
+  String id,
+  String name,
+  String? artist,
+  String? coverArt,
+  int? songCount,
+  int? year,
+});
+typedef ServerAlbumPage = ({
+  List<ServerAlbum> albums,
+  int nextOffset,
+  bool hasMore,
+});
+
 /// Catalog-backed servers share paging and read-only playlists. Directory
 /// servers use their own listing API instead of pretending to have an index.
 abstract class LibraryServer extends MusicServer {
-  Future<({List<Track> songs, int nextOffset, bool hasMore})> songPage({
+  bool get playlistsAvailable => true;
+  Future<ServerSongPage> songPage({
     int offset = 0,
     int limit = 100,
     String query = '',
@@ -49,6 +75,173 @@ abstract class LibraryServer extends MusicServer {
   Future<List<ServerPlaylist>> playlists();
   Future<List<Track>> playlistSongs(String id);
 }
+
+/// Optional artist/album/newest-album browsing supported by catalog servers.
+abstract interface class CatalogServer implements LibraryServer {
+  bool get catalogAvailable;
+  ServerCatalog get catalog;
+  Future<List<ServerArtist>> artists();
+  Future<ServerAlbumPage> albumPage({
+    int offset = 0,
+    int limit = 100,
+    bool newest = false,
+  });
+  Future<List<ServerAlbum>> artistAlbums(String id);
+  Future<List<Track>> albumSongs(String id);
+}
+
+/// Optional server-side favorites/stars synced with the remote account.
+abstract interface class StarredServer implements MusicServer {
+  bool get starsAvailable;
+
+  /// When favorites change ratings, explain the side effect before writing.
+  String? get ratingNotice;
+  ValueListenable<int> get starsRevision;
+  bool isStarred(Track song);
+  Future<List<Track>> starredSongs();
+  Future<void> setStarred(Track song, bool value);
+}
+
+/// Optional remote playlist mutations scoped to editable playlists owned by
+/// the authenticated account.
+abstract interface class WritablePlaylistServer implements LibraryServer {
+  /// Editing existing lists and creating new ones are independent privileges.
+  bool get canEditPlaylists;
+  bool get canCreatePlaylist;
+  bool get requiresPlaylistSong;
+  ValueListenable<int> get playlistsRevision;
+  bool canEdit(ServerPlaylist list);
+  Future<void> createPlaylist(String name, {Track? song});
+  Future<void> renamePlaylist(ServerPlaylist list, String name);
+  Future<void> deletePlaylist(ServerPlaylist list);
+  Future<void> addToPlaylist(ServerPlaylist list, Track song);
+  Future<void> removeFromPlaylist(
+    ServerPlaylist list,
+    List<Track> original,
+    int index,
+  );
+}
+
+extension PlaylistActions on WritablePlaylistServer {
+  bool get canAddToPlaylists =>
+      !closed && playlistsAvailable && (canCreatePlaylist || canEditPlaylists);
+}
+
+/// Artist and album IDs can be indistinguishable from song IDs. The separate
+/// namespace keeps these transient artwork requests out of playback and writes.
+final class CatalogCover extends Track {
+  CatalogCover(CatalogServer server, String id, String name, String? artwork)
+    : super(
+        id: 'cover:${server.accountScope}:$id',
+        source: server.source,
+        title: name,
+        artist: name,
+        artworkId: artwork,
+      );
+}
+
+extension ServerArtwork on MusicServer {
+  bool ownsArtwork(Track track) => track is CatalogCover
+      ? this is CatalogServer &&
+            !closed &&
+            track.source == source &&
+            track.artworkId != null &&
+            track.id.startsWith('cover:$accountScope:')
+      : owns(track);
+}
+
+/// Directory-backed servers (e.g. WebDAV) that can produce bounded, cancellable
+/// track batches for optional local metadata indexing without `songPage`.
+abstract interface class IndexableServer implements MusicServer {
+  Future<void> scanIndex({
+    required bool Function() cancelled,
+    required void Function(List<Track> songs) onBatch,
+  });
+}
+
+/// A session owns the artist index and only the album pages already visited.
+/// Song lists are intentionally fetched on demand, not once per album.
+class ServerCatalog {
+  ServerCatalog(this._client);
+  final CatalogServer _client;
+  List<ServerArtist>? _artists;
+  final _byName = _ServerAlbumPages();
+  final _newest = _ServerAlbumPages();
+  Future<void>? _artistRequest;
+
+  List<ServerArtist> get artists => _artists ?? const [];
+  List<ServerAlbum> get albums => _byName.albums;
+  bool get hasMore => _byName.hasMore;
+  List<ServerAlbum> get newestAlbums => _newest.albums;
+  bool get hasMoreNewest => _newest.hasMore;
+
+  Future<void> loadArtists({bool refresh = false}) {
+    if (_client.closed) throw const MusicError('音乐服务已断开');
+    if (!refresh && _artists != null && _artistRequest == null) {
+      return Future.value();
+    }
+    return _artistRequest ??= _client
+        .artists()
+        .then<void>((value) {
+          _artists = value;
+        })
+        .whenComplete(() => _artistRequest = null);
+  }
+
+  Future<void> loadAlbums({
+    bool refresh = false,
+    bool next = false,
+    bool newest = false,
+  }) {
+    if (_client.closed) throw const MusicError('音乐服务已断开');
+    final pages = newest ? _newest : _byName;
+    if (!refresh &&
+        pages.request == null &&
+        (!pages.hasMore || (!next && pages.offset != 0))) {
+      return Future.value();
+    }
+    return pages.request ??= _client
+        .albumPage(offset: refresh ? 0 : pages.offset, newest: newest)
+        .then((page) {
+          if (refresh) {
+            pages.ids.clear();
+            pages.albums.clear();
+          }
+          final before = pages.albums.length;
+          pages.albums.addAll(page.albums.where((a) => pages.ids.add(a.id)));
+          if (page.hasMore && pages.albums.length == before) {
+            throw const MusicError('服务器重复返回同一页，请刷新专辑');
+          }
+          pages.offset = page.nextOffset;
+          pages.hasMore = page.hasMore;
+        })
+        .whenComplete(() => pages.request = null);
+  }
+}
+
+class _ServerAlbumPages {
+  final albums = <ServerAlbum>[];
+  final ids = <String>{};
+  int offset = 0;
+  bool hasMore = true;
+  Future<void>? request;
+}
+
+const notWritableServerPlaylist = MusicError('只能编辑当前账号拥有的可写播放列表');
+
+final _serverControlChars = RegExp(r'[\x00-\x1f\x7f-\x9f]');
+
+String validateServerPlaylistName(String value) {
+  final name = value.trim();
+  if (name.isEmpty ||
+      name.runes.length > 128 ||
+      _serverControlChars.hasMatch(name)) {
+    throw const MusicError('请输入 1 到 128 个字符的播放列表名称');
+  }
+  return name;
+}
+
+bool isSafeServerText(String value) => !_serverControlChars.hasMatch(value);
 
 String serverScope(Uri base, String username) => sha256
     .convert(utf8.encode(jsonEncode([base.toString(), username])))

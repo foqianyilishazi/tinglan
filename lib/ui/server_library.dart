@@ -5,7 +5,6 @@ import '../core/library.dart';
 import '../core/song_pages.dart';
 import '../core/server_index.dart';
 import '../core/music_server.dart';
-import '../core/subsonic.dart';
 import '../core/playlist_order.dart';
 import '../core/track.dart';
 import '../playback/player.dart';
@@ -90,9 +89,9 @@ class ServerTabs extends StatelessWidget {
     super.key,
     required this.selected,
     required this.onSelect,
-    this.extended = false,
+    required this.sections,
   });
-  final bool extended;
+  final List<ServerSection> sections;
   final ServerSection selected;
   final ValueChanged<ServerSection> onSelect;
 
@@ -103,10 +102,12 @@ class ServerTabs extends StatelessWidget {
     clipBehavior: Clip.antiAlias,
     child: LayoutBuilder(
       builder: (context, box) {
-        final columns = extended && box.maxWidth >= 600 ? 6 : 3;
+        final columns = box.maxWidth >= sections.length * 100
+            ? sections.length
+            : (sections.length == 4 ? 2 : 3);
         return Wrap(
           children: [
-            for (final section in ServerSection.values.take(extended ? 6 : 3))
+            for (final section in sections)
               SizedBox(
                 width: box.maxWidth / columns,
                 child: Semantics(
@@ -353,8 +354,11 @@ class ServerPlaylists extends StatefulWidget {
 
 class _ServerPlaylistsState extends State<ServerPlaylists> {
   LibraryServer get _client => widget.gateway.server as LibraryServer;
-  SubsonicClient? get _remote =>
-      _client is SubsonicClient ? _client as SubsonicClient : null;
+  WritablePlaylistServer? get _remote {
+    final client = _client;
+    return client is WritablePlaylistServer ? client : null;
+  }
+
   late Future<List<ServerPlaylist>> _lists = _client.playlists();
   ServerPlaylist? _selected;
   bool _dirty = false;
@@ -393,6 +397,14 @@ class _ServerPlaylistsState extends State<ServerPlaylists> {
   Future<void> _edit(_Edit action, [ServerPlaylist? list]) async {
     final client = _remote;
     if (_writing || client == null) return;
+    bool allowed() =>
+        identical(client, _remote) &&
+        (list == null
+            ? client.canAddToPlaylists &&
+                  client.canCreatePlaylist &&
+                  !client.requiresPlaylistSong
+            : client.canEdit(list));
+    if (!allowed()) return;
     setState(() => _writing = true);
     try {
       if (action == _Edit.delete) {
@@ -403,6 +415,7 @@ class _ServerPlaylistsState extends State<ServerPlaylists> {
           '删除',
         );
         if (!yes || !mounted) return;
+        if (!allowed()) throw notWritableServerPlaylist;
         await client.deletePlaylist(list);
         widget.gateway.playlistOrders.remove(list.id);
       } else {
@@ -412,6 +425,7 @@ class _ServerPlaylistsState extends State<ServerPlaylists> {
           remote: true,
         );
         if (name == null || name == list?.name || !mounted) return;
+        if (!allowed()) throw notWritableServerPlaylist;
         if (list == null) {
           await client.createPlaylist(name);
         } else {
@@ -441,6 +455,9 @@ class _ServerPlaylistsState extends State<ServerPlaylists> {
         player: widget.player,
       );
     }
+    final remote = _remote;
+    final canCreate =
+        remote != null && remote.canAddToPlaylists && remote.canCreatePlaylist;
     return Column(
       children: [
         Row(
@@ -453,7 +470,7 @@ class _ServerPlaylistsState extends State<ServerPlaylists> {
                 ),
               ),
             ),
-            if (_remote != null)
+            if (canCreate && !remote.requiresPlaylistSong)
               IconButton(
                 tooltip: '新建服务器歌单',
                 onPressed: _writing ? null : () => _edit(_Edit.create),
@@ -469,7 +486,9 @@ class _ServerPlaylistsState extends State<ServerPlaylists> {
         Expanded(
           child: _playlistContent(
             _lists,
-            '此账号没有可见的播放列表。',
+            canCreate && remote.requiresPlaylistSong
+                ? '暂无播放列表。请从歌曲菜单选择「加入服务器歌单」来新建。'
+                : '此账号没有可见的播放列表。',
             _playlistRows,
             _refresh,
             'server-playlists',
@@ -544,8 +563,8 @@ Widget _playlistContent<T>(
   },
 );
 
-/// Only a writable Subsonic list may remove an occurrence. Other catalogs
-/// and WebDAV files remain read-only.
+/// Only a list issued as editable by the active account can remove entries.
+/// File-based playlists (WebDAV) remain read-only.
 class PlaylistDetail extends StatefulWidget {
   const PlaylistDetail({
     super.key,
@@ -575,9 +594,9 @@ class _PlaylistDetailState extends State<PlaylistDetail> {
   // The loading sliver temporarily replaces the filter after a removal.
   String? _playlistQuery;
 
-  SubsonicClient? get _remote {
+  WritablePlaylistServer? get _remote {
     final client = widget.gateway.server;
-    return client is SubsonicClient ? client : null;
+    return client is WritablePlaylistServer ? client : null;
   }
 
   @override
@@ -607,6 +626,11 @@ class _PlaylistDetailState extends State<PlaylistDetail> {
     );
     if (!yes || !mounted || !identical(_source, original)) return;
     try {
+      if (!identical(client, _remote) ||
+          !client.canEdit(list) ||
+          !client.owns(song)) {
+        throw notWritableServerPlaylist;
+      }
       await client.removeFromPlaylist(list, original, index);
       if (mounted) notice(context, '已从服务器歌单移除');
     } catch (e) {

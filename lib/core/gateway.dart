@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
 import 'artwork_cache.dart';
+import 'downloads.dart';
 import 'online_history.dart';
 import 'native.dart';
 import 'meting.dart';
@@ -50,8 +51,9 @@ class Gateway {
     String? historyScope,
     this.artworkCache,
     this.server,
-    this.serverSource = MusicSource.subsonic,
-  }) : _historyScope = historyScope,
+    MusicSource? serverSource,
+  }) : serverSource = server?.source ?? serverSource ?? MusicSource.subsonic,
+       _historyScope = historyScope,
        _client = client ?? http.Client.new,
        assert(meting == null || server == null),
        _cachedPath = cachedPath;
@@ -71,6 +73,7 @@ class Gateway {
   // At most twelve compressed covers, each limited to 2 MiB. No signed URLs
   // are persisted. A gateway change gets a separate cache key.
   final _artwork = <String, Future<Uint8List?>>{};
+  final _lyricRequests = <(String, String?), Future<String?>>{};
   final _pending = <http.Client>{};
   bool _closed = false;
   bool get configured => !_closed && gatewayUri(address()) != null;
@@ -83,6 +86,7 @@ class Gateway {
     server?.close();
     meting?.close();
     _artwork.clear();
+    _lyricRequests.clear();
     for (final client in _pending.toList()) {
       client.close();
     }
@@ -92,6 +96,10 @@ class Gateway {
   bool canAccess(Track track) =>
       configured &&
       (server?.owns(track) ?? MusicSource.metingSources.contains(track.source));
+
+  bool canAccessArtwork(Track track) => track is CatalogCover
+      ? configured && (server?.ownsArtwork(track) ?? false)
+      : canAccess(track);
 
   void _requireSource(Track track) {
     if (!canAccess(track)) {
@@ -120,6 +128,7 @@ class Gateway {
   }
 
   Future<Playable> resolve(Track track) async {
+    if (track is CatalogCover) throw const MusicError('请选择歌曲播放');
     // A queue item may still carry the old path after removal or relocation.
     final cached = track.source == MusicSource.local || _cachedPath == null
         ? track.path
@@ -161,18 +170,26 @@ class Gateway {
     return session.streamHeaders(track);
   }
 
-  Future<void> download(Track track, String destination) async {
+  Future<void> download(
+    Track track,
+    String destination, {
+    void Function(int received, int? total)? onProgress,
+    DownloadToken? token,
+  }) async {
+    bool cancelled() => _closed || (token?.cancelled ?? false);
     if (track.source == MusicSource.local) throw const MusicError('本地歌曲无需下载');
+    if (cancelled()) throw const MusicError('下载已取消');
     final playable = await _online(track);
-    if (_closed) throw const MusicError('音乐服务已断开');
+    if (cancelled()) throw const MusicError('下载已取消');
     final client = _client();
     _pending.add(client);
+    token?.onCancel(client.close);
     Directory? staging;
     IOSink? sink;
     const limit = 512 * 1024 * 1024;
     try {
       staging = await File(destination).parent.createTemp('.download-');
-      if (_closed) throw const MusicError('下载已取消');
+      if (cancelled()) throw const MusicError('下载已取消');
       final temp = File('${staging.path}/audio');
       final request = http.Request('GET', playable.uri)
         ..headers.addAll(streamHeaders(track, playable.uri))
@@ -180,6 +197,7 @@ class Gateway {
       final response = await client
           .send(request)
           .timeout(const Duration(seconds: 30));
+      if (cancelled()) throw const MusicError('下载已取消');
       if (response.statusCode != 200) throw const MusicError('音频下载失败，请稍后重试');
       final mime =
           response.headers['content-type']
@@ -197,30 +215,35 @@ class Gateway {
       if (expected != null && expected > limit) {
         throw const MusicError('音频文件过大，未保存');
       }
+      onProgress?.call(0, expected);
       sink = temp.openWrite();
       var size = 0;
       await for (final chunk in response.stream.timeout(
         const Duration(seconds: 30),
       )) {
-        if (_closed) throw const MusicError('下载已取消');
+        if (cancelled()) throw const MusicError('下载已取消');
         size += chunk.length;
         if (size > limit) throw const MusicError('音频文件过大，未保存');
         sink.add(chunk);
         // Await storage pressure rather than accumulating the entire song in RAM.
         await sink.flush();
+        onProgress?.call(size, expected);
       }
       await sink.close();
       sink = null;
+      if (cancelled()) throw const MusicError('下载已取消');
       if (size == 0 || (expected != null && size != expected)) {
         throw const MusicError('音频下载不完整，请重试');
       }
-      if (_closed) throw const MusicError('下载已取消');
       await temp.rename(destination);
     } on TimeoutException {
+      if (cancelled()) throw const MusicError('下载已取消');
       throw const MusicError('下载超时，请重试');
     } on http.ClientException {
+      if (cancelled()) throw const MusicError('下载已取消');
       throw const MusicError('下载连接失败，请检查网络');
     } on IOException {
+      if (cancelled()) throw const MusicError('下载已取消');
       throw const MusicError('下载失败，请检查网络和存储空间');
     } finally {
       if (_pending.remove(client)) client.close();
@@ -233,6 +256,15 @@ class Gateway {
         await staging.delete(recursive: true);
       }
     }
+  }
+
+  /// The player and desktop panels may ask for the same lyrics at once.
+  /// Share in-flight work but do not retain a failed or stale result.
+  Future<String?> sharedLyrics(Track track) {
+    final key = (track.key, track.lyricId);
+    return _lyricRequests[key] ??= lyrics(track).whenComplete(() {
+      _lyricRequests.remove(key);
+    });
   }
 
   Future<String?> lyrics(Track track) async {
@@ -269,7 +301,7 @@ class Gateway {
   }
 
   Future<Uint8List?> artwork(Track track) {
-    if (!canAccess(track)) return Future.value();
+    if (!canAccessArtwork(track)) return Future.value();
     final key = '${address()}|${track.key}|${track.artworkId}';
     final cached = _artwork.remove(key);
     if (cached != null) {
@@ -288,7 +320,7 @@ class Gateway {
           if (bytes == null && identical(_artwork[key], pending)) {
             _artwork.remove(key);
           }
-          return _closed ? null : bytes;
+          return canAccessArtwork(track) ? bytes : null;
         })
         .catchError((Object error, StackTrace stack) {
           if (identical(_artwork[key], pending)) _artwork.remove(key);

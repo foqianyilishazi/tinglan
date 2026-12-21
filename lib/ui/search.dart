@@ -58,7 +58,7 @@ class _SearchPageState extends State<SearchPage> {
 
   String _label(MusicSource source) =>
       widget.gateway.server != null && source == widget.gateway.serverSource
-      ? widget.service?.kind.label ?? 'Subsonic'
+      ? widget.service?.kind.label ?? source.label
       : source.label;
 
   @override

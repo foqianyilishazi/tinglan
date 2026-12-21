@@ -3,13 +3,13 @@ import 'package:flutter/material.dart';
 import '../core/gateway.dart';
 import '../core/library.dart';
 import '../core/playlist_order.dart';
-import '../core/subsonic.dart';
+import '../core/music_server.dart' as music;
 import '../core/track.dart';
 import '../playback/player.dart';
 import 'style.dart';
 import 'tracks.dart';
 
-/// Mounted on demand for a Subsonic or Navidrome connection. Keep drill-down
+/// Mounted on demand for a catalog-capable connection. Keep drill-down
 /// within the current view so that back restores its original album order.
 class ServerCatalog extends StatefulWidget {
   const ServerCatalog({
@@ -31,11 +31,12 @@ class ServerCatalog extends StatefulWidget {
 }
 
 class _ServerCatalogState extends State<ServerCatalog> {
-  SubsonicClient get _client => widget.gateway.server as SubsonicClient;
-  SubsonicCatalog get _catalog => _client.catalog;
-  SubsonicArtist? _artist;
-  SubsonicAlbum? _album;
-  List<SubsonicAlbum>? _artistAlbums;
+  music.CatalogServer get _client =>
+      widget.gateway.server as music.CatalogServer;
+  music.ServerCatalog get _catalog => _client.catalog;
+  music.ServerArtist? _artist;
+  music.ServerAlbum? _album;
+  List<music.ServerAlbum>? _artistAlbums;
   List<Track> _songs = const [];
   bool _busy = false;
   bool _retryNext = false;
@@ -127,7 +128,7 @@ class _ServerCatalogState extends State<ServerCatalog> {
     final artist = _artist;
     final album = _album;
     final albums = artist != null
-        ? _artistAlbums ?? const <SubsonicAlbum>[]
+        ? _artistAlbums ?? const <music.ServerAlbum>[]
         : widget.newest
         ? _catalog.newestAlbums
         : _catalog.albums;
@@ -178,7 +179,7 @@ class _ServerCatalogState extends State<ServerCatalog> {
             child: CustomScrollView(
               key: PageStorageKey((
                 'catalog',
-                _client.scope,
+                _client.accountScope,
                 widget.artists,
                 widget.newest,
                 artist?.id,
@@ -257,13 +258,7 @@ class _ServerCatalogState extends State<ServerCatalog> {
     bool round = false,
   }) {
     final cover = Cover(
-      Track(
-        id: '${_client.scope}:$id',
-        source: MusicSource.subsonic,
-        title: name,
-        artist: name,
-        artworkId: art,
-      ),
+      music.CatalogCover(_client, id, name, art),
       gateway: art == null ? null : widget.gateway,
       size: size,
     );
@@ -300,7 +295,7 @@ class _ServerCatalogState extends State<ServerCatalog> {
     ),
   );
 
-  Widget _artistList(List<SubsonicArtist> artists) => SliverList.builder(
+  Widget _artistList(List<music.ServerArtist> artists) => SliverList.builder(
     itemCount: artists.length,
     itemBuilder: (context, index) {
       final artist = artists[index];
@@ -326,7 +321,7 @@ class _ServerCatalogState extends State<ServerCatalog> {
     },
   );
 
-  Widget _albumGrid(List<SubsonicAlbum> albums) => SliverLayoutBuilder(
+  Widget _albumGrid(List<music.ServerAlbum> albums) => SliverLayoutBuilder(
     builder: (context, constraints) {
       // Let each row choose its own height when the text size increases.
       const gap = 16.0;
@@ -355,7 +350,7 @@ class _ServerCatalogState extends State<ServerCatalog> {
     },
   );
 
-  Widget _albumTile(SubsonicAlbum album, double size) {
+  Widget _albumTile(music.ServerAlbum album, double size) {
     final info = [
       if (_artist == null && album.artist != null) album.artist!,
       if (album.year != null) '${album.year}',
@@ -393,7 +388,7 @@ class _ServerCatalogState extends State<ServerCatalog> {
     );
   }
 
-  List<Widget> _albumDetail(SubsonicAlbum album) => [
+  List<Widget> _albumDetail(music.ServerAlbum album) => [
     SliverToBoxAdapter(
       child: _summary(
         _cover(album.id, album.name, album.coverArt, 84),

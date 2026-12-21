@@ -5,7 +5,10 @@ import 'dart:math' as math;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../core/app_preferences.dart';
+import '../core/desktop_panels.dart';
 import '../core/gateway.dart';
+import '../core/l10n.dart';
 import '../core/library.dart';
 import '../core/lyrics.dart';
 import '../core/track.dart';
@@ -63,11 +66,12 @@ class MiniPlayer extends StatelessWidget {
     this.library, {
     super.key,
     required this.gateway,
+    this.desktopPanels,
   });
   final Player player;
   final Library library;
   final Gateway gateway;
-
+  final DesktopPanels? desktopPanels;
   @override
   Widget build(BuildContext context) {
     final track = player.current;
@@ -81,7 +85,12 @@ class MiniPlayer extends StatelessWidget {
         fullscreenDialog: true,
         builder: (_) => DesktopPlaybackShortcuts(
           player: player,
-          child: _NowPlaying(player, library, gateway),
+          child: _NowPlaying(
+            player,
+            library,
+            gateway,
+            desktopPanels: desktopPanels,
+          ),
         ),
       ),
     );
@@ -98,6 +107,9 @@ class MiniPlayer extends StatelessWidget {
     final audio = player;
     final volume = desktop && audio is VolumePlayer
         ? DesktopVolumeButton(audio)
+        : null;
+    final panels = desktopPanels != null && desktopPanels!.supported
+        ? _DesktopPanelsButton(desktopPanels!)
         : null;
     Widget dock([VoidCallback? float]) => Center(
       child: ConstrainedBox(
@@ -117,13 +129,19 @@ class MiniPlayer extends StatelessWidget {
                 final detach = float == null
                     ? null
                     : IconButton(
-                        tooltip: '悬浮迷你播放器',
+                        tooltip: context.l10n.floatingMiniPlayer,
                         icon: const Icon(Icons.picture_in_picture_alt_rounded),
                         color: context.colors.onSurfaceVariant,
                         onPressed: float,
                       );
                 if (wide && box.maxWidth >= 464) {
-                  return _wideDock(box.maxWidth, title(), detach, volume);
+                  return _wideDock(
+                    box.maxWidth,
+                    title(),
+                    detach,
+                    volume,
+                    panels,
+                  );
                 }
                 return Row(
                   children: [
@@ -152,12 +170,20 @@ class MiniPlayer extends StatelessWidget {
     );
   }
 
-  Widget _wideDock(double width, Widget title, Widget? detach, Widget? volume) {
+  Widget _wideDock(
+    double width,
+    Widget title,
+    Widget? detach,
+    Widget? volume,
+    Widget? panels,
+  ) {
     // Symmetric sides keep play/pause fixed when changing track or mode.
-    // Reserve three or four 48px targets and a narrow trailing divider.
+    // Reserve three to five 48px targets and a narrow trailing divider.
     final divider = width >= 560 ? 20.0 : 8.0;
     final showVolume = volume != null && width >= 584;
-    final side = (showVolume ? 4 : 3) * 48 + divider;
+    final showPanels = panels != null && width >= (showVolume ? 680 : 584);
+    final slots = 3 + (showVolume ? 1 : 0) + (showPanels ? 1 : 0);
+    final side = slots * 48 + divider;
     final center = math.min(width - 2 * side, math.min(width * .42, 400.0));
     final duration = player.duration;
     return Row(
@@ -195,6 +221,7 @@ class MiniPlayer extends StatelessWidget {
               if (showVolume) volume,
               _ModeButton(player),
               QueueButton(player, gateway),
+              if (showPanels) panels,
               if (detach != null) ...[
                 SizedBox(height: 20, child: VerticalDivider(width: divider)),
                 detach,
@@ -256,20 +283,35 @@ class MiniPlayer extends StatelessWidget {
 }
 
 class _NowPlaying extends StatefulWidget {
-  const _NowPlaying(this.player, this.library, this.gateway);
+  const _NowPlaying(
+    this.player,
+    this.library,
+    this.gateway, {
+    this.desktopPanels,
+  });
   final Player player;
   final Library library;
   final Gateway gateway;
-
+  final DesktopPanels? desktopPanels;
   @override
   State<_NowPlaying> createState() => _NowPlayingState();
 }
 
 class _NowPlayingState extends State<_NowPlaying> {
   bool _immersive = false;
+  bool _immersiveInitialized = false;
   // Keep the in-flight request, parsed lines and position subscription when
   // the same panel moves between the album layout and the lyrics stage.
   final _lyricsKey = GlobalKey();
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_immersiveInitialized) {
+      _immersive = context.prefs.preferImmersiveLyrics;
+      _immersiveInitialized = true;
+    }
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -337,7 +379,7 @@ class _NowPlayingState extends State<_NowPlaying> {
                     ],
                   ),
             leading: IconButton(
-              tooltip: '收起播放器',
+              tooltip: context.l10n.collapsePlayerTooltip,
               icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 32),
               onPressed: () => Navigator.pop(context),
             ),
@@ -349,12 +391,16 @@ class _NowPlayingState extends State<_NowPlaying> {
                 DesktopVolumeButton(player),
               if (song != null)
                 IconButton(
-                  tooltip: _immersive ? '退出沉浸歌词' : '沉浸歌词',
+                  tooltip: _immersive
+                      ? context.l10n.exitImmersiveLyricsTooltip
+                      : context.l10n.immersiveLyricsTooltip,
                   onPressed: () => setState(() => _immersive = !_immersive),
                   icon: Icon(
                     _immersive ? Icons.album_outlined : Icons.lyrics_outlined,
                   ),
                 ),
+              if (widget.desktopPanels case final panels? when panels.supported)
+                _DesktopPanelsButton(panels),
               if (song != null && player is QueuePlayer)
                 SleepTimerButton(player),
               if (song != null)
@@ -785,7 +831,7 @@ class _LyricsPanelState extends State<_LyricsPanel>
     if (!widget.gateway.canAccess(track)) return;
     setState(() => _loading = true);
     try {
-      final raw = await widget.gateway.lyrics(track);
+      final raw = await widget.gateway.sharedLyrics(track);
       if (!mounted || generation != _generation) return;
       if (raw != null && raw.trim().isNotEmpty) {
         widget.library.saveLyric(track, raw);
@@ -887,7 +933,8 @@ class _LyricsPanelState extends State<_LyricsPanel>
     }
     final colors = context.colors;
     final solid = MediaQuery.highContrastOf(context);
-    _lineHeight = MediaQuery.textScalerOf(context).scale(17) * 3.5;
+    final lyricScale = context.prefs.lyricFontScale;
+    _lineHeight = MediaQuery.textScalerOf(context).scale(17 * lyricScale) * 3.5;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       decoration: BoxDecoration(
@@ -932,7 +979,7 @@ class _LyricsPanelState extends State<_LyricsPanel>
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.center,
                         style: context.type.bodyLarge?.copyWith(
-                          fontSize: selected ? 18 : 16,
+                          fontSize: (selected ? 18 : 16) * lyricScale,
                           height: 1.34,
                           color: selected
                               ? colors.onPrimaryContainer
@@ -960,12 +1007,13 @@ class _ModeButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (icon, mode) = switch (player.repeat) {
-      RepeatMode.off => (Icons.trending_flat_rounded, '顺序播放'),
-      RepeatMode.all => (Icons.repeat_rounded, '列表循环'),
-      RepeatMode.one => (Icons.repeat_one_rounded, '单曲循环'),
-      RepeatMode.shuffle => (Icons.shuffle_rounded, '随机播放'),
+    final icon = switch (player.repeat) {
+      RepeatMode.off => Icons.trending_flat_rounded,
+      RepeatMode.all => Icons.repeat_rounded,
+      RepeatMode.one => Icons.repeat_one_rounded,
+      RepeatMode.shuffle => Icons.shuffle_rounded,
     };
+    final mode = context.l10n.repeatModeLabel(player.repeat);
     return Semantics(
       hint: '切换播放模式',
       liveRegion: true,
@@ -1192,4 +1240,53 @@ class _ProgressState extends State<_Progress> with WidgetsBindingObserver {
       ],
     );
   }
+}
+
+class _DesktopPanelsButton extends StatelessWidget {
+  const _DesktopPanelsButton(this.panels);
+  final DesktopPanels panels;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: panels,
+    builder: (context, _) {
+      final l10n = context.l10n;
+      final active = panels.floatingPlayer || panels.desktopLyrics;
+      return PopupMenuButton<String>(
+        tooltip: l10n.desktopPanelsMenu,
+        icon: Icon(
+          Icons.desktop_mac_outlined,
+          color: active ? context.colors.primary : null,
+        ),
+        onSelected: (action) {
+          switch (action) {
+            case 'floating':
+              panels.setFloatingPlayer(!panels.floatingPlayer);
+            case 'lyrics':
+              panels.setDesktopLyrics(!panels.desktopLyrics);
+            case 'lock':
+              panels.setLyricsLocked(!panels.lyricsLocked);
+          }
+        },
+        itemBuilder: (context) => [
+          CheckedPopupMenuItem<String>(
+            value: 'floating',
+            checked: panels.floatingPlayer,
+            child: Text(l10n.desktopFloatingTitle),
+          ),
+          CheckedPopupMenuItem<String>(
+            value: 'lyrics',
+            checked: panels.desktopLyrics,
+            child: Text(l10n.desktopLyricsTitle),
+          ),
+          if (panels.desktopLyrics)
+            CheckedPopupMenuItem<String>(
+              value: 'lock',
+              checked: panels.lyricsLocked,
+              child: Text(l10n.desktopLyricsLockTitle),
+            ),
+        ],
+      );
+    },
+  );
 }

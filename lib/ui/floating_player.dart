@@ -83,7 +83,7 @@ class _DockableMiniState extends State<_DockableMini> {
                     _Skip(widget.player, forward: true),
                     ?widget.volume,
                     IconButton(
-                      tooltip: '停靠到底栏',
+                      tooltip: context.l10n.dockMiniPlayer,
                       icon: const Icon(Icons.vertical_align_bottom_rounded),
                       onPressed: _toggle,
                     ),

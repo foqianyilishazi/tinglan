@@ -4,13 +4,15 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import 'editable_library.dart';
 import 'music_server.dart';
+import 'server_lyrics.dart';
 import 'service.dart';
 import 'track.dart';
 
 /// Jellyfin and Emby share the item format, not the authentication scheme.
 /// Credentials are never included in resource URLs or library metadata.
-final class MediaBrowserClient extends LibraryServer {
+final class MediaBrowserClient extends EditableLibrary {
   MediaBrowserClient({
     required ServiceKind kind,
     required Uri base,
@@ -49,10 +51,14 @@ final class MediaBrowserClient extends LibraryServer {
   String? _scope;
   @override
   String get accountScope => _scope ?? (throw const MusicError('请先连接音乐服务器'));
-  MusicSource get _source => _emby ? MusicSource.emby : MusicSource.jellyfin;
+  @override
+  MusicSource get source => _emby ? MusicSource.emby : MusicSource.jellyfin;
 
   @override
   void close() {
+    if (closed) return;
+    super.close();
+    _userId = null;
     _http.close();
     _token = null;
     _scope = null;
@@ -99,7 +105,7 @@ final class MediaBrowserClient extends LibraryServer {
     if (userId == null ||
         token is! String ||
         !RegExp(r'^[a-zA-Z0-9._~+/=-]{1,4096}$').hasMatch(token)) {
-      throw MusicError('${_source.label} 未返回有效的用户会话');
+      throw MusicError('${source.label} 未返回有效的用户会话');
     }
     _userId = userId;
     _scope = serverScope(_root, userId);
@@ -114,22 +120,42 @@ final class MediaBrowserClient extends LibraryServer {
     } on FormatException {
       // A reverse proxy or Web login page can reply with HTML and HTTP 200.
     }
-    throw MusicError('未收到有效的 ${_source.label} 数据，请检查服务地址');
+    throw MusicError('未收到有效的 ${source.label} 数据，请检查服务地址');
   }
 
-  Future<http.Response> _get(
+  Future<http.Response> _send(
     Uri uri, {
-    bool optional = false,
-    bool image = false,
+    String method = 'GET',
+    String accept = 'application/json',
+    Map? body,
+    Set<int> ok = const {200},
   }) {
+    if (closed) throw const MusicError('音乐服务已断开');
     if (_token == null) throw const MusicError('请先登录音乐服务');
-    final request = http.Request('GET', uri)
+    final request = http.Request(method, uri)
       ..headers.addAll(_headers)
-      ..headers['Accept'] = image ? 'image/*' : 'application/json';
-    return _http.send(
-      request,
-      ok: optional ? const {200, 204, 404} : const {200},
+      ..headers['Accept'] = accept;
+    if (body != null) {
+      request.headers['Content-Type'] = 'application/json; charset=utf-8';
+      request.bodyBytes = utf8.encode(jsonEncode(body));
+    }
+    return _http.send(request, ok: ok);
+  }
+
+  Future<void> _change(
+    String path, {
+    Map<String, String>? query,
+    Map? body,
+    bool delete = false,
+  }) async {
+    final reply = await _send(
+      _uri(path, query),
+      method: delete ? 'DELETE' : 'POST',
+      body: body,
+      ok: const {200, 201, 204},
     );
+    // Some proxies serve their login form with status 200.
+    if (reply.bodyBytes.isNotEmpty) _decode(reply);
   }
 
   @override
@@ -167,27 +193,49 @@ final class MediaBrowserClient extends LibraryServer {
     bool random = false,
     String type = 'Audio',
     String? playlistId,
+    bool albumArtists = false,
+    Map<String, String> filters = const {},
   }) async {
     final itemsPath = _emby ? 'Users/$_userId/Items' : 'Items';
-    final path = playlistId == null ? itemsPath : 'Playlists/$playlistId/Items';
+    final path = albumArtists
+        ? 'Artists/AlbumArtists'
+        : playlistId == null
+        ? itemsPath
+        : 'Playlists/$playlistId/Items';
     final uri = _uri(path, {
-      if (!_emby || playlistId != null) 'UserId': '$_userId',
+      if (!_emby || playlistId != null || albumArtists) 'UserId': '$_userId',
+      'Fields': switch (type) {
+        'Playlist' when playlistId == null => 'ChildCount,CanDelete',
+        'MusicAlbum' || 'MusicArtist' => 'ChildCount',
+        _ => 'MediaSources',
+      },
       'StartIndex': '$offset',
       'Limit': '$limit',
       if (playlistId == null) ...{
         'Recursive': 'true',
-        'IncludeItemTypes': type,
-        if (type == 'Playlist') 'Fields': 'ChildCount',
+        if (!albumArtists) 'IncludeItemTypes': type,
         if (term.isNotEmpty)
           'SearchTerm': term
         else
           'SortBy': random ? 'Random' : 'SortName',
       },
+      ...filters,
     });
-    final data = _decode(await _get(uri));
+    final response = await _send(
+      uri,
+      ok: albumArtists ? const {200, 404} : const {200},
+    );
+    if (response.statusCode == 404) {
+      return _page(offset, limit, type: type, filters: filters);
+    }
+    final data = _decode(response);
     final items = data['Items'];
     if (items is! List) throw const MusicError('音乐服务未返回列表数据');
     final total = int.tryParse('${data['TotalRecordCount']}');
+    if (data['StartIndex'] != null &&
+        int.tryParse('${data['StartIndex']}') != offset) {
+      throw const MusicError('音乐服务返回了错误的分页位置');
+    }
     if (items.isEmpty && total != null && offset < total) {
       throw const MusicError('音乐服务未返回完整列表，请刷新后重试');
     }
@@ -202,11 +250,160 @@ final class MediaBrowserClient extends LibraryServer {
     );
   }
 
+  // Drain only explicitly opened collections, never the entire album tree.
+  Stream<List> _pages(
+    String type, {
+    Map<String, String> filters = const {},
+  }) async* {
+    var offset = 0;
+    final seen = <String>{};
+    for (var i = 0; i < 1000; i++) {
+      final page = await _page(
+        offset,
+        100,
+        type: type,
+        albumArtists: type == 'MusicArtist',
+        filters: filters,
+      );
+      if (page.rows.isNotEmpty) {
+        final before = seen.length;
+        final rows = [
+          for (final row in page.rows.whereType<Map>())
+            if (_id(row['Id']) case final String id when seen.add(id)) row,
+        ];
+        if (seen.length == before) throw const MusicError('服务器重复返回同一页或缺少条目编号');
+        yield rows;
+      }
+      if (!page.hasMore) return;
+      offset += page.rows.length;
+    }
+    throw const MusicError('音乐服务分页过多，请检查服务');
+  }
+
+  @override
+  Future<List<ServerArtist>> artists() async {
+    final result = <ServerArtist>[];
+    await for (final page in _pages('MusicArtist')) {
+      for (final row in page.whereType<Map>()) {
+        final name = _text(row['Name']);
+        if (name == null ||
+            (row['Type'] != null && row['Type'] != 'MusicArtist')) {
+          continue;
+        }
+        final id = _id(row['Id'])!;
+        result.add((
+          id: id,
+          name: name,
+          coverArt: id,
+          albumCount: _count(row['AlbumCount'] ?? row['ChildCount']),
+        ));
+      }
+    }
+    return result;
+  }
+
+  List<ServerAlbum> _albums(List rows) {
+    final albums = <ServerAlbum>[];
+    for (final row in rows.whereType<Map>()) {
+      final id = _id(row['Id']);
+      final name = _text(row['Name']);
+      if (id == null ||
+          name == null ||
+          (row['Type'] != null && row['Type'] != 'MusicAlbum')) {
+        continue;
+      }
+      albums.add((
+        id: id,
+        name: name,
+        artist: _text(row['AlbumArtist']) ?? _artists(row),
+        coverArt: id,
+        songCount: _count(row['ChildCount']),
+        year: positiveTrackNumber(row['ProductionYear']),
+      ));
+    }
+    return albums;
+  }
+
+  @override
+  Future<ServerAlbumPage> albumPage({
+    int offset = 0,
+    int limit = 100,
+    bool newest = false,
+  }) async {
+    if (offset < 0 || limit < 1) throw const MusicError('无效的曲库分页参数');
+    final page = await _page(
+      offset,
+      limit,
+      type: 'MusicAlbum',
+      filters: {
+        if (newest) ...{'SortBy': 'DateCreated', 'SortOrder': 'Descending'},
+      },
+    );
+    return (
+      albums: _albums(page.rows),
+      nextOffset: offset + page.rows.length,
+      hasMore: page.hasMore,
+    );
+  }
+
+  @override
+  Future<List<ServerAlbum>> artistAlbums(String id) async {
+    if (_id(id) == null) throw const MusicError('无效的艺术家编号');
+    final albums = <ServerAlbum>[];
+    for (final key in ['ArtistIds', 'AlbumArtistIds']) {
+      await for (final page in _pages('MusicAlbum', filters: {key: id})) {
+        albums.addAll(_albums(page));
+      }
+      if (albums.isNotEmpty) break;
+    }
+    return albums;
+  }
+
+  @override
+  Future<List<Track>> albumSongs(String id) async {
+    if (_id(id) == null) throw const MusicError('无效的专辑编号');
+    final result = <Track>[];
+    await for (final page in _pages(
+      'Audio',
+      filters: {
+        'ParentId': id,
+        'SortBy': 'ParentIndexNumber,IndexNumber',
+        'SortOrder': 'Ascending',
+      },
+    )) {
+      result.addAll(_songs(page));
+    }
+    return result;
+  }
+
+  @override
+  Future<List<Track>> readStars() async {
+    final result = <Track>[];
+    await for (final page in _pages(
+      'Audio',
+      filters: const {'Filters': 'IsFavorite', 'IsFavorite': 'true'},
+    )) {
+      final songs = _songs(page, favorites: true);
+      if (page.length != songs.length) {
+        throw const MusicError('服务器返回的收藏歌曲格式不正确');
+      }
+      result.addAll(songs);
+    }
+    return result;
+  }
+
+  @override
+  Future<void> writeStar(String id, bool value) => _change(
+    _emby ? 'Users/$_userId/FavoriteItems/$id' : 'UserFavoriteItems/$id',
+    query: _emby ? null : {'UserId': '$_userId'},
+    delete: !value,
+  );
+
   // Playlist tracks are ordered entries, not a set of library IDs.
   Stream<List> _playlistPages([String? id]) async* {
     var offset = 0;
     final starts = <String>{};
-    while (true) {
+    for (var i = 0; i < 1000; i++) {
       final page = await _page(offset, 100, type: 'Playlist', playlistId: id);
       final first = page.rows.whereType<Map>().firstOrNull;
       final entry = _id(first?[id == null ? 'Id' : 'PlaylistItemId']);
@@ -221,14 +418,15 @@ final class MediaBrowserClient extends LibraryServer {
         throw const MusicError('服务器重复返回同一页播放列表');
       }
       yield page.rows;
-      if (!page.hasMore) break;
+      if (!page.hasMore) return;
       offset += page.rows.length;
     }
+    throw const MusicError('音乐服务播放列表分页过多');
   }
 
   @override
-  Future<List<ServerPlaylist>> playlists() async {
-    final lists = <ServerPlaylist>[];
+  Future<List<PlaylistAccess>> readPlaylists() async {
+    final lists = <PlaylistAccess>[];
     final seen = <String>{};
     await for (final items in _playlistPages()) {
       for (final row in items.whereType<Map>()) {
@@ -239,17 +437,111 @@ final class MediaBrowserClient extends LibraryServer {
         final id = _id(row['Id']);
         final name = _text(row['Name']);
         if (id == null || name == null || !seen.add(id)) continue;
-        final count = int.tryParse('${row['ChildCount']}');
-        lists.add(
-          ServerPlaylist(
-            id: id,
-            name: name,
-            songCount: count != null && count >= 0 ? count : null,
-          ),
+        final list = ServerPlaylist(
+          id: id,
+          name: name,
+          owner: _text(row['OwnerName']),
+          songCount: _count(row['ChildCount']),
         );
+        lists.add((list: list, editable: _writable(row)));
       }
     }
     return lists;
+  }
+
+  bool _writable(Map row) {
+    if (row['Type'] != 'Playlist' ||
+        row['CanEdit'] == false ||
+        row['CanDelete'] == false ||
+        row['IsReadOnly'] == true ||
+        row['MediaType'] == 'Video' ||
+        row['MediaType'] == 'Photo') {
+      return false;
+    }
+    final owner = row['OwnerUserId'] ?? row['OwnerId'];
+    if (owner != null && _id(owner) != _userId) return false;
+    return owner != null || row['CanEdit'] == true || row['CanDelete'] == true;
+  }
+
+  @override
+  Future<void> createList(String name, String? songId) => _change(
+    'Playlists',
+    query: {
+      'Name': name,
+      'UserId': '$_userId',
+      'MediaType': 'Audio',
+      'Ids': ?songId,
+    },
+    body: _emby
+        ? null
+        : {
+            'Name': name,
+            'UserId': _userId,
+            'MediaType': 'Audio',
+            'Ids': [?songId],
+            'IsPublic': false,
+          },
+  );
+
+  @override
+  Future<void> renameList(ServerPlaylist list, String name) async {
+    if (!_emby) {
+      // Jellyfin's partial playlist DTO leaves tracks and sharing untouched.
+      return _change('Playlists/${list.id}', body: {'Name': name});
+    }
+    final dto = _decode(
+      await _send(
+        _uri('Users/$_userId/Items/${list.id}', {'Fields': 'CanDelete'}),
+      ),
+    );
+    if (!canEdit(list) || _id(dto['Id']) != list.id || !_writable(dto)) {
+      throw notWritableServerPlaylist;
+    }
+    await _change('Items/${list.id}', body: {...dto, 'Name': name});
+  }
+
+  @override
+  Future<void> deleteList(ServerPlaylist list) =>
+      _change('Items/${list.id}', delete: true);
+
+  @override
+  Future<void> appendSong(ServerPlaylist list, String songId) => _change(
+    'Playlists/${list.id}/Items',
+    query: {'Ids': songId, 'UserId': '$_userId'},
+  );
+
+  @override
+  Future<List<Track>> readForRemoval(ServerPlaylist list) async {
+    final page = await _page(0, 1, type: 'Playlist', filters: {'Ids': list.id});
+    final row = page.rows.singleOrNull;
+    if (row is! Map || _id(row['Id']) != list.id || !_writable(row)) {
+      throw notWritableServerPlaylist;
+    }
+    final tracks = <Track>[];
+    final entries = <String>{};
+    await for (final items in _playlistPages(list.id)) {
+      final songs = _songs(items, playlistStart: tracks.length);
+      if (songs.length != items.length ||
+          songs.any(
+            (s) =>
+                s.playlistEntryId == null || !entries.add(s.playlistEntryId!),
+          )) {
+        throw const MusicError('服务器未提供完整且唯一的歌单条目编号');
+      }
+      tracks.addAll(songs);
+    }
+    return tracks;
+  }
+
+  @override
+  Future<void> removeEntry(ServerPlaylist list, Track entry) async {
+    final id = _id(entry.playlistEntryId);
+    if (id == null) throw const MusicError('服务器未提供可移除的歌单条目编号');
+    await _change(
+      'Playlists/${list.id}/Items',
+      query: {'EntryIds': id},
+      delete: true,
+    );
   }
 
   @override
@@ -257,40 +549,57 @@ final class MediaBrowserClient extends LibraryServer {
     if (_id(id) == null) throw const MusicError('无效的播放列表编号');
     final songs = <Track>[];
     await for (final items in _playlistPages(id)) {
-      songs.addAll(_songs(items, keepRepeats: true));
+      songs.addAll(_songs(items, playlistStart: songs.length));
     }
     return songs;
   }
 
-  List<Track> _songs(List items, {bool keepRepeats = false}) {
+  List<Track> _songs(List items, {int? playlistStart, bool favorites = false}) {
     final seen = <String>{};
     final songs = <Track>[];
     for (final row in items.whereType<Map>()) {
       if (row['Type'] != null && row['Type'] != 'Audio') continue;
       final id = _id(row['Id']);
       final name = _text(row['Name']);
-      if (id == null || name == null || (!keepRepeats && !seen.add(id))) {
+      if (id == null ||
+          name == null ||
+          (playlistStart == null && !seen.add(id))) {
         continue;
       }
       final tags = row['ImageTags'];
       final primary = tags is Map && tags['Primary'] != null;
-      final artists = row['Artists'];
-      final names = artists is List
-          ? artists.map(_text).whereType<String>().join(' / ')
-          : '';
+      final data = row['UserData'];
+      final sources = row['MediaSources'];
+      final media = sources is List
+          ? sources.whereType<Map>().firstOrNull
+          : null;
+      final format = _text(media?['Container'] ?? row['Container']);
+      final rate = positiveTrackNumber(media?['Bitrate'] ?? row['Bitrate']);
       final duration = _milliseconds(row['RunTimeTicks']);
       songs.add(
         Track(
           id: '$_scope:$id',
           title: name,
-          artist: names.isNotEmpty
-              ? names
-              : _text(row['AlbumArtist']) ?? '未知歌手',
+          artist: _artists(row) ?? _text(row['AlbumArtist']) ?? '未知歌手',
+          fileFormat:
+              format != null && RegExp(r'^[a-zA-Z0-9]{1,12}$').hasMatch(format)
+              ? format.toLowerCase()
+              : null,
+          bitrateKbps: rate != null && rate <= 100000000
+              ? (rate / 1000).round()
+              : null,
+          starred: favorites || (data is Map && data['IsFavorite'] == true),
+          playlistIndex: playlistStart == null
+              ? null
+              : playlistStart + songs.length,
+          playlistEntryId: playlistStart == null
+              ? null
+              : _id(row['PlaylistItemId'] ?? row['EntryId']),
           album: _text(row['Album']) ?? '',
           trackNumber: positiveTrackNumber(row['IndexNumber']),
           discNumber: positiveTrackNumber(row['ParentIndexNumber']),
           duration: trackDuration(duration),
-          source: _source,
+          source: source,
           artworkId: primary ? id : _id(row['AlbumId']) ?? id,
         ),
       );
@@ -301,7 +610,7 @@ final class MediaBrowserClient extends LibraryServer {
   @override
   bool owns(Track track) =>
       _scope != null &&
-      track.source == _source &&
+      track.source == source &&
       track.id.startsWith('$_scope:') &&
       _id(track.id.substring(_scope!.length + 1)) != null;
 
@@ -324,12 +633,13 @@ final class MediaBrowserClient extends LibraryServer {
 
   @override
   Future<Uint8List?> artwork(Track track) async {
-    if (!owns(track)) return null;
-    final id = _id(track.artworkId) ?? _itemId(track);
-    final response = await _get(
+    if (_scope == null || !ownsArtwork(track)) return null;
+    final id = track.artworkId == null ? _itemId(track) : _id(track.artworkId);
+    if (id == null) return null;
+    final response = await _send(
       _uri('Items/$id/Images/Primary', {'MaxWidth': '600'}),
-      optional: true,
-      image: true,
+      ok: const {200, 204, 404},
+      accept: 'image/*',
     );
     if (response.statusCode != 200 || response.bodyBytes.isEmpty) return null;
     final type = response.headers['content-type']?.toLowerCase();
@@ -343,10 +653,11 @@ final class MediaBrowserClient extends LibraryServer {
 
   @override
   Future<String?> lyrics(Track track) async {
-    if (_emby || !owns(track)) return null;
-    final response = await _get(
+    if (!owns(track)) return null;
+    if (_emby) return _embyLyrics(_itemId(track));
+    final response = await _send(
       _uri('Audio/${_itemId(track)}/Lyrics'),
-      optional: true,
+      ok: const {200, 204, 404},
     );
     if (response.statusCode != 200 || response.bodyBytes.isEmpty) return null;
     final data = _decode(response);
@@ -375,6 +686,57 @@ final class MediaBrowserClient extends LibraryServer {
     }
     return result.isEmpty ? null : result.join('\n');
   }
+
+  Future<String?> _embyLyrics(String id) async {
+    final response = await _send(
+      _uri('Users/$_userId/Items/$id', {'Fields': 'MediaSources,MediaStreams'}),
+      ok: const {200, 204, 404},
+    );
+    if (response.statusCode != 200 || response.bodyBytes.isEmpty) return null;
+    final item = _decode(response);
+    if (_id(item['Id']) != id) return null;
+    final sources = item['MediaSources'];
+    if (sources is! List) return null;
+    for (final media in sources.whereType<Map>()) {
+      final sourceId = _id(media['Id']);
+      final streams = media['MediaStreams'] ?? item['MediaStreams'];
+      if (sourceId == null || streams is! List) continue;
+      for (final stream in streams.whereType<Map>()) {
+        if (stream['Type'] != 'Subtitle') continue;
+        final index = _count(stream['Index']);
+        final format = switch (_text(stream['Codec'])?.toLowerCase()) {
+          'lrc' => 'lrc',
+          'srt' || 'subrip' => 'srt',
+          'webvtt' || 'vtt' || 'ass' || 'ssa' || 'mov_text' => 'vtt',
+          'txt' || 'text' => 'txt',
+          _ => null,
+        };
+        if (index == null || format == null) continue;
+        // Never follow Path/DeliveryUrl from the DTO with the session token.
+        final data = await _send(
+          _uri('Items/$id/$sourceId/Subtitles/$index/Stream.$format'),
+          accept: '*/*',
+          ok: const {200, 204, 404},
+        );
+        if (data.statusCode != 200) continue;
+        final text = serverLyrics(data.bodyBytes);
+        if (text != null) return text;
+      }
+    }
+    return null;
+  }
+}
+
+int? _count(Object? value) {
+  final n = int.tryParse('$value');
+  return n != null && n >= 0 ? n : null;
+}
+
+String? _artists(Map row) {
+  final names = row['Artists'];
+  return names is List
+      ? _text(names.map(_text).whereType<String>().join(' / '))
+      : null;
 }
 
 String? _text(Object? raw) =>

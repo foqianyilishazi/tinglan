@@ -1,0 +1,696 @@
+import 'package:flutter/material.dart';
+
+import 'app_preferences.dart';
+import 'track.dart';
+
+enum _Lang { zhHans, zhHant, en, ja }
+
+/// Lightweight, strongly-typed localization with zero external codegen overhead.
+class AppStrings {
+  const AppStrings._(this._lang);
+
+  final _Lang _lang;
+
+  static const supportedLocales = [
+    Locale('zh', 'CN'),
+    Locale('zh', 'TW'),
+    Locale('en', 'US'),
+    Locale('ja', 'JP'),
+  ];
+
+  static AppStrings fromLocale(Locale? locale) {
+    if (locale == null) return const AppStrings._(_Lang.zhHans);
+    final code = locale.languageCode.toLowerCase();
+    if (code == 'en') return const AppStrings._(_Lang.en);
+    if (code == 'ja') return const AppStrings._(_Lang.ja);
+    if (code == 'zh') {
+      final script = locale.scriptCode?.toLowerCase();
+      final country = locale.countryCode?.toUpperCase();
+      if (script == 'hant' ||
+          country == 'TW' ||
+          country == 'HK' ||
+          country == 'MO') {
+        return const AppStrings._(_Lang.zhHant);
+      }
+      return const AppStrings._(_Lang.zhHans);
+    }
+    return const AppStrings._(_Lang.en);
+  }
+
+  static AppStrings of(BuildContext context) {
+    final prefs = AppPreferencesScope.maybeOf(context);
+    if (prefs != null) {
+      return switch (prefs.language) {
+        AppLanguage.zhHans => const AppStrings._(_Lang.zhHans),
+        AppLanguage.zhHant => const AppStrings._(_Lang.zhHant),
+        AppLanguage.en => const AppStrings._(_Lang.en),
+        AppLanguage.ja => const AppStrings._(_Lang.ja),
+        AppLanguage.system => fromLocale(Localizations.maybeLocaleOf(context)),
+      };
+    }
+    return const AppStrings._(_Lang.zhHans);
+  }
+
+  String _t({
+    required String zhHans,
+    required String zhHant,
+    required String en,
+    required String ja,
+  }) => switch (_lang) {
+    _Lang.zhHans => zhHans,
+    _Lang.zhHant => zhHant,
+    _Lang.en => en,
+    _Lang.ja => ja,
+  };
+
+  // App & Navigation
+  String get appName => _t(zhHans: '听澜', zhHant: '聽瀾', en: 'Tinglan', ja: '聴瀾');
+  String get tabHome => _t(zhHans: '首页', zhHant: '首頁', en: 'Home', ja: 'ホーム');
+  String get tabSearch =>
+      _t(zhHans: '搜索', zhHant: '搜尋', en: 'Search', ja: '検索');
+  String get tabLibrary =>
+      _t(zhHans: '音乐库', zhHant: '音樂庫', en: 'Library', ja: 'ライブラリ');
+  String get tabMine =>
+      _t(zhHans: '我的', zhHant: '我的', en: 'Settings', ja: '設定');
+  String get localAllMusic =>
+      _t(zhHans: '全部音乐', zhHant: '全部音樂', en: 'All Music', ja: 'すべての曲');
+  String get localFavorites =>
+      _t(zhHans: '我喜欢', zhHant: '我喜歡', en: 'Favorites', ja: 'お気に入り');
+  String get localCached =>
+      _t(zhHans: '已缓存', zhHant: '已快取', en: 'Cached', ja: 'キャッシュ済み');
+  String get localPlaylists =>
+      _t(zhHans: '歌单', zhHant: '歌單', en: 'Playlists', ja: 'プレイリスト');
+
+  // Common actions
+  String get cancel =>
+      _t(zhHans: '取消', zhHant: '取消', en: 'Cancel', ja: 'キャンセル');
+  String get save => _t(zhHans: '保存', zhHant: '儲存', en: 'Save', ja: '保存');
+  String get done => _t(zhHans: '完成', zhHant: '完成', en: 'Done', ja: '完了');
+  String get reset =>
+      _t(zhHans: '恢复默认', zhHant: '恢復預設', en: 'Reset', ja: 'リセット');
+  String get clear => _t(zhHans: '清理', zhHant: '清理', en: 'Clear', ja: '削除');
+  String get gotIt => _t(zhHans: '知道了', zhHant: '知道了', en: 'Got it', ja: '閉じる');
+  String get open => _t(zhHans: '打开', zhHant: '開啟', en: 'Open', ja: '開く');
+  String get quickSwitchService => _t(
+    zhHans: '快速切换服务',
+    zhHant: '快速切換服務',
+    en: 'Quick Switch Service',
+    ja: 'サービスを素早く切替',
+  );
+  String get switchServiceTooltip => _t(
+    zhHans: '切换音乐服务',
+    zhHant: '切換音樂服務',
+    en: 'Switch Music Service',
+    ja: '音楽サービスを切替',
+  );
+  String get downloadManager =>
+      _t(zhHans: '下载管理', zhHant: '下載管理', en: 'Downloads', ja: 'ダウンロード管理');
+  String get settingsTitle =>
+      _t(zhHans: '设置', zhHant: '設定', en: 'Settings', ja: '設定');
+
+  // Appearance & Theme
+  String get appearanceTitle => _t(
+    zhHans: '外观与主题',
+    zhHant: '外觀與主題',
+    en: 'Appearance & Theme',
+    ja: '外観とテーマ',
+  );
+  String get themeModeTitle =>
+      _t(zhHans: '明暗模式', zhHant: '明暗模式', en: 'Appearance Mode', ja: '外観モード');
+  String themeModeLabel(ThemeMode mode) => switch (mode) {
+    ThemeMode.system => _t(
+      zhHans: '跟随系统',
+      zhHant: '跟隨系統',
+      en: 'System',
+      ja: 'システム',
+    ),
+    ThemeMode.light => _t(zhHans: '浅色', zhHant: '淺色', en: 'Light', ja: 'ライト'),
+    ThemeMode.dark => _t(zhHans: '深色', zhHant: '深色', en: 'Dark', ja: 'ダーク'),
+  };
+  String get themePaletteTitle =>
+      _t(zhHans: '主题配色方案', zhHant: '主題配色方案', en: 'Theme Palette', ja: 'テーマカラー');
+  String themePresetLabel(AppThemePreset preset) => switch (preset) {
+    AppThemePreset.ocean => _t(
+      zhHans: '听澜蓝',
+      zhHant: '聽瀾藍',
+      en: 'Ocean Blue',
+      ja: 'オーシャンブルー',
+    ),
+    AppThemePreset.pine => _t(
+      zhHans: '松影青',
+      zhHant: '松影青',
+      en: 'Pine Teal',
+      ja: 'パインティール',
+    ),
+    AppThemePreset.sunset => _t(
+      zhHans: '落霞橙',
+      zhHant: '落霞橙',
+      en: 'Sunset Coral',
+      ja: 'サンセット',
+    ),
+    AppThemePreset.violet => _t(
+      zhHans: '烟雨紫',
+      zhHant: '煙雨紫',
+      en: 'Misty Violet',
+      ja: 'バイオレット',
+    ),
+    AppThemePreset.sakura => _t(
+      zhHans: '绯樱粉',
+      zhHant: '緋櫻粉',
+      en: 'Sakura Rose',
+      ja: 'サクラローズ',
+    ),
+    AppThemePreset.amber => _t(
+      zhHans: '琥珀金',
+      zhHant: '琥珀金',
+      en: 'Warm Amber',
+      ja: 'アンバーゴールド',
+    ),
+  };
+
+  String get themeBackgroundTitle => _t(
+    zhHans: '主题背景色',
+    zhHant: '主題背景色',
+    en: 'Theme Background',
+    ja: 'テーマ背景色',
+  );
+  String get themeBackgroundHint => _t(
+    zhHans: '选择艺术画布底色或自定义任意颜色，界面文字与卡片层级会自动适配对比度。',
+    zhHant: '選擇藝術畫布底色或自訂任意顏色，介面文字與卡片層級會自動適配對比度。',
+    en: 'Choose a canvas tint or custom color. Surface layers and text contrast adapt automatically.',
+    ja: 'キャンバス背景色やカスタムカラーを選べます。文字やカードのコントラストは自動調整されます。',
+  );
+  String get defaultBackground =>
+      _t(zhHans: '主题默认', zhHant: '主題預設', en: 'Theme Default', ja: 'テーマ既定');
+  String get lightCanvases =>
+      _t(zhHans: '浅色画布', zhHant: '淺色畫布', en: 'Light Canvases', ja: 'ライト背景');
+  String get darkCanvases =>
+      _t(zhHans: '深色画布', zhHant: '深色畫布', en: 'Dark Canvases', ja: 'ダーク背景');
+  String get customBackgroundColor => _t(
+    zhHans: '自定义背景色',
+    zhHant: '自訂背景色',
+    en: 'Custom Background',
+    ja: 'カスタム背景色',
+  );
+  String get customColorPickerTitle => _t(
+    zhHans: '调色盘与 Hex 色值',
+    zhHant: '調色盤與 Hex 色值',
+    en: 'Color Mixer & Hex',
+    ja: 'カラー調整と Hex',
+  );
+  String get applyColor =>
+      _t(zhHans: '应用背景色', zhHant: '套用背景色', en: 'Apply Color', ja: '背景色を適用');
+  String get invalidHexError => _t(
+    zhHans: '请输入 6 位十六进制色值，例如 #F6F1E9',
+    zhHant: '請輸入 6 位十六進位色值，例如 #F6F1E9',
+    en: 'Enter a 6-digit hex color such as #F6F1E9',
+    ja: '#F6F1E9 のような6桁の16進カラーコードを入力してください',
+  );
+  String get hueLabel => _t(zhHans: '色相', zhHant: '色相', en: 'Hue', ja: '色相');
+  String get saturationLabel =>
+      _t(zhHans: '饱和度', zhHant: '飽和度', en: 'Saturation', ja: '彩度');
+  String get lightnessLabel =>
+      _t(zhHans: '明度', zhHant: '明度', en: 'Lightness', ja: '明度');
+  String get previewCardTitle => _t(
+    zhHans: '实时效果预览',
+    zhHant: '即時效果預覽',
+    en: 'Live Preview',
+    ja: 'ライブプレビュー',
+  );
+  String get previewTrackTitle => _t(
+    zhHans: '海风与钢琴',
+    zhHant: '海風與鋼琴',
+    en: 'Sea Breeze & Piano',
+    ja: '海風とピアノ',
+  );
+  String get previewTrackSubtitle => _t(
+    zhHans: '听澜 · 无损音频',
+    zhHant: '聽瀾 · 無損音訊',
+    en: 'Tinglan · Lossless Audio',
+    ja: '聴瀾 · ロスレス音源',
+  );
+  String get dynamicBackdropTitle => _t(
+    zhHans: '播放页动态封面背景',
+    zhHant: '播放頁動態封面背景',
+    en: 'Dynamic Cover Backdrop',
+    ja: '再生画面の動的背景',
+  );
+  String get dynamicBackdropSubtitle => _t(
+    zhHans: '根据当前歌曲封面自动晕染渐变光晕，关闭后使用纯净主题背景色',
+    zhHant: '依據目前歌曲封面自動暈染漸層光暈，關閉後使用純淨主題背景色',
+    en: 'Blend soft gradients from the active album cover, or disable for your solid theme background.',
+    ja: '再生中のジャケット色から背景を演出します。オフにするとテーマ背景色をそのまま使います。',
+  );
+  String get appearanceResetDone => _t(
+    zhHans: '已恢复默认外观设置',
+    zhHant: '已恢復預設外觀設定',
+    en: 'Appearance reset to defaults',
+    ja: '外観設定を初期値に戻しました',
+  );
+
+  String backgroundPresetLabel(String id) => switch (id) {
+    'rice_paper' => _t(
+      zhHans: '宣纸白',
+      zhHant: '宣紙白',
+      en: 'Rice Paper',
+      ja: '和紙ホワイト',
+    ),
+    'morning_mist' => _t(
+      zhHans: '晨雾青',
+      zhHant: '晨霧青',
+      en: 'Morning Mist',
+      ja: '朝霧ミスト',
+    ),
+    'glacier' => _t(zhHans: '冰川蓝', zhHant: '冰川藍', en: 'Glacier', ja: 'グレーシャー'),
+    'soft_blush' => _t(
+      zhHans: '淡樱粉',
+      zhHant: '淡櫻粉',
+      en: 'Soft Blush',
+      ja: 'ペールローズ',
+    ),
+    'warm_linen' => _t(
+      zhHans: '暖麦黄',
+      zhHant: '暖麥黃',
+      en: 'Warm Linen',
+      ja: 'リネン',
+    ),
+    'lavender' => _t(zhHans: '丁香雾', zhHant: '丁香霧', en: 'Lavender', ja: 'ラベンダー'),
+    'midnight_ink' => _t(
+      zhHans: '深夜墨',
+      zhHant: '深夜墨',
+      en: 'Midnight Ink',
+      ja: 'ミッドナイト',
+    ),
+    'pure_oled' => _t(
+      zhHans: '纯黑 OLED',
+      zhHant: '純黑 OLED',
+      en: 'Pure OLED',
+      ja: 'ピュア黒',
+    ),
+    'deep_teal' => _t(
+      zhHans: '黛青夜',
+      zhHant: '黛青夜',
+      en: 'Deep Teal',
+      ja: 'ディープティール',
+    ),
+    'twilight_plum' => _t(
+      zhHans: '暮紫夜',
+      zhHant: '暮紫夜',
+      en: 'Twilight Plum',
+      ja: 'トワイライト',
+    ),
+    'espresso' => _t(
+      zhHans: '暖咖夜',
+      zhHant: '暖咖夜',
+      en: 'Espresso',
+      ja: 'エスプレッソ',
+    ),
+    'forest_slate' => _t(
+      zhHans: '苍松夜',
+      zhHant: '蒼松夜',
+      en: 'Forest Slate',
+      ja: 'フォレスト',
+    ),
+    _ => id,
+  };
+
+  // Language
+  String get languageTitle =>
+      _t(zhHans: '语言', zhHant: '語言', en: 'Language', ja: '言語');
+  String languageLabel(AppLanguage lang) => switch (lang) {
+    AppLanguage.zhHans => '简体中文',
+    AppLanguage.zhHant => '繁體中文',
+    AppLanguage.en => 'English',
+    AppLanguage.ja => '日本語',
+    AppLanguage.system => _t(
+      zhHans: '跟随系统',
+      zhHant: '跟隨系統',
+      en: 'Follow System',
+      ja: 'システム言語',
+    ),
+  };
+
+  // Playback & Lyrics preferences
+  String get playbackPrefsTitle => _t(
+    zhHans: '播放与歌词',
+    zhHant: '播放與歌詞',
+    en: 'Playback & Lyrics',
+    ja: '再生と歌詞',
+  );
+  String get defaultRepeatTitle => _t(
+    zhHans: '默认循环模式',
+    zhHant: '預設循環模式',
+    en: 'Default Repeat Mode',
+    ja: '既定のリピート',
+  );
+  String repeatModeLabel(RepeatMode mode) => switch (mode) {
+    RepeatMode.all => _t(
+      zhHans: '列表循环',
+      zhHant: '列表循環',
+      en: 'Repeat All',
+      ja: '全曲リピート',
+    ),
+    RepeatMode.one => _t(
+      zhHans: '单曲循环',
+      zhHant: '單曲循環',
+      en: 'Repeat One',
+      ja: '1曲リピート',
+    ),
+    RepeatMode.off => _t(
+      zhHans: '顺序播放',
+      zhHant: '順序播放',
+      en: 'Play Once',
+      ja: '順番に再生',
+    ),
+    RepeatMode.shuffle => _t(
+      zhHans: '随机播放',
+      zhHant: '隨機播放',
+      en: 'Shuffle',
+      ja: 'シャッフル',
+    ),
+  };
+  String get lyricScaleTitle => _t(
+    zhHans: '歌词字号缩放',
+    zhHant: '歌詞字級縮放',
+    en: 'Lyrics Text Size',
+    ja: '歌詞の文字サイズ',
+  );
+  String get lyricPreviewLine => _t(
+    zhHans: '海面微风起，旋律随潮声而来',
+    zhHant: '海面微風起，旋律隨潮聲而來',
+    en: 'A gentle sea breeze carries the melody',
+    ja: '海風に乗ってメロディが届く',
+  );
+  String get preferImmersiveTitle => _t(
+    zhHans: '默认展开沉浸歌词',
+    zhHant: '預設展開沉浸歌詞',
+    en: 'Open in Immersive Lyrics',
+    ja: '没入歌詞を既定で開く',
+  );
+  String get preferImmersiveSubtitle => _t(
+    zhHans: '进入全屏播放页时优先展示大字沉浸歌词视图',
+    zhHant: '進入全螢幕播放頁時優先顯示大字沉浸歌詞檢視',
+    en: 'Start the full-screen player directly in the focused lyrics view',
+    ja: '再生画面を開いたときに没入歌詞ビューを優先表示します',
+  );
+
+  // Storage & Cleanup
+  String get localMusicTitle =>
+      _t(zhHans: '本机音乐', zhHant: '本機音樂', en: 'Local Music', ja: 'ローカル音楽');
+  String localMusicSubtitle(int tracks, int favorites) => _t(
+    zhHans: '$tracks 首歌曲 · $favorites 首喜欢',
+    zhHant: '$tracks 首歌曲 · $favorites 首喜歡',
+    en: '$tracks tracks · $favorites favorites',
+    ja: '$tracks 曲 · お気に入り $favorites 曲',
+  );
+  String get storageCleanupTitle => _t(
+    zhHans: '存储与缓存管理',
+    zhHant: '儲存與快取管理',
+    en: 'Storage & Cache',
+    ja: 'ストレージとキャッシュ',
+  );
+  String get artworkCacheTitle => _t(
+    zhHans: '专辑封面缓存',
+    zhHant: '專輯封面快取',
+    en: 'Artwork Cache',
+    ja: 'ジャケットキャッシュ',
+  );
+  String artworkCacheCleared(String size) => _t(
+    zhHans: '已清理封面缓存 $size',
+    zhHant: '已清理封面快取 $size',
+    en: 'Cleared $size of artwork cache',
+    ja: 'ジャケットキャッシュ $size を削除しました',
+  );
+  String get artworkCacheEmpty => _t(
+    zhHans: '封面缓存已清空',
+    zhHant: '封面快取已清空',
+    en: 'Artwork cache is already empty',
+    ja: 'ジャケットキャッシュは空です',
+  );
+  String get recentHistoryTitle => _t(
+    zhHans: '最近播放记录',
+    zhHant: '最近播放紀錄',
+    en: 'Recent Play History',
+    ja: '再生履歴',
+  );
+  String recentHistoryCount(int count) => _t(
+    zhHans: '共 $count 条本机播放记录',
+    zhHant: '共 $count 筆本機播放紀錄',
+    en: '$count local play records',
+    ja: '$count 件のローカル再生履歴',
+  );
+  String get clearRecentHistoryDone => _t(
+    zhHans: '已清空本机播放记录',
+    zhHant: '已清空本機播放紀錄',
+    en: 'Cleared recent play history',
+    ja: '再生履歴を削除しました',
+  );
+  String get audioCacheSubtitle => _t(
+    zhHans: '查看下载进度和已缓存歌曲',
+    zhHant: '檢視下載進度與已快取歌曲',
+    en: 'View active downloads and cached tracks',
+    ja: 'ダウンロード進行状況とキャッシュ曲を表示',
+  );
+  String downloadingStatus(int count, String bytes) => _t(
+    zhHans: '正在下载 $count 首 · $bytes',
+    zhHant: '正在下載 $count 首 · $bytes',
+    en: 'Downloading $count · $bytes',
+    ja: '$count 曲をダウンロード中 · $bytes',
+  );
+
+  // Service & Startup & Gateway
+  String get switchServiceTitle => _t(
+    zhHans: '切换音乐服务',
+    zhHant: '切換音樂服務',
+    en: 'Switch Music Service',
+    ja: '音楽サービスを切替',
+  );
+  String get resumeLastServiceTitle => _t(
+    zhHans: '启动时打开上次服务',
+    zhHant: '啟動時開啟上次服務',
+    en: 'Reopen Last Service on Launch',
+    ja: '起動時に前回のサービスを開く',
+  );
+  String get resumeManualSubtitle => _t(
+    zhHans: '每次启动时手动选择音乐来源。',
+    zhHant: '每次啟動時手動選擇音樂來源。',
+    en: 'Choose a music source manually on every launch.',
+    ja: '起動ごとに音楽ソースを手動で選択します。',
+  );
+  String get resumeLocalSubtitle => _t(
+    zhHans: '直接打开本地音乐，不会自动播放。',
+    zhHant: '直接開啟本機音樂，不會自動播放。',
+    en: 'Open local music directly without auto-playing.',
+    ja: '自動再生せずにローカル音楽を直接開きます。',
+  );
+  String get resumeOnlineSubtitle => _t(
+    zhHans: '公开或已记住登录的服务会尝试自动连接，需要验证时打开登录页。不会自动播放。',
+    zhHant: '公開或已記住登入的服務會嘗試自動連線，需要驗證時開啟登入頁。不會自動播放。',
+    en: 'Public or remembered services reconnect automatically without auto-playing.',
+    ja: '公開または保存済みのサービスに自動接続します（自動再生はしません）。',
+  );
+  String get resumeSaveFailed => _t(
+    zhHans: '启动偏好保存失败，请检查存储空间',
+    zhHant: '啟動偏好儲存失敗，請檢查儲存空間',
+    en: 'Failed to save startup preference. Check available storage.',
+    ja: '起動設定の保存に失敗しました。空き容量を確認してください。',
+  );
+  String get prefSaveFailed => _t(
+    zhHans: '偏好保存失败，请检查存储空间',
+    zhHant: '偏好儲存失敗，請檢查儲存空間',
+    en: 'Failed to save preference. Check available storage.',
+    ja: '設定の保存に失敗しました。空き容量を確認してください。',
+  );
+  String get gatewayTitle => _t(
+    zhHans: '授权网关',
+    zhHant: '授權閘道',
+    en: 'Authorized Gateway',
+    ja: '認証ゲートウェイ',
+  );
+  String get gatewayUnset => _t(
+    zhHans: '未设置 · 仅使用本地音乐',
+    zhHant: '未設定 · 僅使用本機音樂',
+    en: 'Not set · Local music only',
+    ja: '未設定 · ローカル音楽のみ',
+  );
+  String get privacyLocalNote => _t(
+    zhHans: '当前仅使用本机音乐和已缓存的歌曲。',
+    zhHant: '目前僅使用本機音樂與已快取的歌曲。',
+    en: 'Currently using only local and cached tracks.',
+    ja: '現在はローカル曲とキャッシュ曲のみを使用しています。',
+  );
+  String get privacyOnlineNote => _t(
+    zhHans: '在线搜索和播放时，音乐服务会收到关键词或曲目编号。听澜不上传本地曲库。',
+    zhHant: '線上搜尋和播放時，音樂服務會收到關鍵字或曲目編號。聽瀾不上傳本機曲庫。',
+    en: 'Online search and playback send only queries or track IDs. Tinglan never uploads your local library.',
+    ja: 'オンライン検索や再生時は検索語や曲IDのみ送信され、ローカル曲庫はアップロードされません。',
+  );
+
+  // Desktop Panels & Shortcuts & About
+  String get desktopFloatingTitle => _t(
+    zhHans: '系统悬浮播放器',
+    zhHant: '系統懸浮播放器',
+    en: 'System Floating Player',
+    ja: 'フローティングプレイヤー',
+  );
+  String get desktopFloatingSubtitle => _t(
+    zhHans: '在桌面置顶显示紧凑播放控制，切换窗口不遮挡',
+    zhHant: '在桌面置頂顯示精簡播放控制，切換視窗不遮擋',
+    en: 'Always-on-top compact desktop playback controls',
+    ja: 'デスクトップ最前面にコンパクトな再生操作を表示',
+  );
+  String get desktopLyricsTitle =>
+      _t(zhHans: '桌面歌词', zhHant: '桌面歌詞', en: 'Desktop Lyrics', ja: 'デスクトップ歌詞');
+  String get desktopLyricsSubtitle => _t(
+    zhHans: '在桌面悬浮显示当前与下一句歌词，悬停可拖动或锁定',
+    zhHant: '在桌面懸浮顯示目前與下一句歌詞，懸停可拖曳或鎖定',
+    en: 'Floating live lyrics overlay with drag and lock support',
+    ja: '現在と次の歌詞をデスクトップに重ねて表示',
+  );
+  String get desktopLyricsLockTitle => _t(
+    zhHans: '锁定桌面歌词',
+    zhHant: '鎖定桌面歌詞',
+    en: 'Lock Desktop Lyrics',
+    ja: 'デスクトップ歌詞をロック',
+  );
+  String get desktopLyricsLockSubtitle => _t(
+    zhHans: '开启后鼠标穿透歌词不干扰其他窗口，可随时在此解锁',
+    zhHant: '開啟後滑鼠穿透歌詞不干擾其他視窗，可隨時在此解鎖',
+    en: 'Click-through overlay that never blocks other apps',
+    ja: 'オンにすると歌詞がマウス操作を透過します',
+  );
+  String get shortcutsTitle => _t(
+    zhHans: '播放快捷键',
+    zhHant: '播放快捷鍵',
+    en: 'Playback Shortcuts',
+    ja: '再生ショートカット',
+  );
+  String shortcutsBody(String key) => _t(
+    zhHans:
+        '空格　播放或暂停\n'
+        '$key + ← / →　上一首或下一首\n'
+        '$key + ↑ / ↓　音量加减 5%\n'
+        '$key + Shift + M　静音或恢复\n\n'
+        '在主界面和播放页使用，只调节听澜的音量。',
+    zhHant:
+        '空白鍵　播放或暫停\n'
+        '$key + ← / →　上一首或下一首\n'
+        '$key + ↑ / ↓　音量加減 5%\n'
+        '$key + Shift + M　靜音或恢復\n\n'
+        '在主介面與播放頁使用，只調整聽瀾的音量。',
+    en:
+        'Space   Play or Pause\n'
+        '$key + ← / →   Previous or Next track\n'
+        '$key + ↑ / ↓   Volume ±5%\n'
+        '$key + Shift + M   Mute or Unmute\n\n'
+        'Works across the main shell and player without changing system volume.',
+    ja:
+        'Space　再生 / 一時停止\n'
+        '$key + ← / →　前の曲 / 次の曲\n'
+        '$key + ↑ / ↓　音量 ±5%\n'
+        '$key + Shift + M　ミュート切替\n\n'
+        'メイン画面と再生画面で利用でき、聴瀾の音量のみを調整します。',
+  );
+  String get aboutTitle =>
+      _t(zhHans: '关于 听澜', zhHant: '關於 聽瀾', en: 'About Tinglan', ja: '聴瀾について');
+  String get aboutLegalese => _t(
+    zhHans: '个人跨平台音乐播放器 · 本地优先、无账号追踪、凭据仅存系统安全存储。',
+    zhHant: '個人跨平台音樂播放器 · 本機優先、無帳號追蹤、憑證僅存系統安全儲存。',
+    en: 'Personal cross-platform music player · Local-first, no account tracking, credentials kept in OS secure storage.',
+    ja: '個人向けクロスプラットフォーム音楽プレイヤー · ローカル優先、アカウント追跡なし、認証情報はOS安全領域に保存。',
+  );
+
+  // Player controls
+  String get floatingMiniPlayer => _t(
+    zhHans: '悬浮迷你播放器',
+    zhHant: '懸浮迷你播放器',
+    en: 'Floating Mini Player',
+    ja: 'フローティングミニプレイヤー',
+  );
+  String get dockMiniPlayer => _t(
+    zhHans: '停靠到底栏',
+    zhHant: '停靠到底欄',
+    en: 'Dock to Bottom Bar',
+    ja: '下部バーに固定',
+  );
+  String get desktopPanelsMenu => _t(
+    zhHans: '桌面悬浮与歌词',
+    zhHant: '桌面懸浮與歌詞',
+    en: 'Desktop Overlay & Lyrics',
+    ja: 'デスクトップ表示と歌詞',
+  );
+  String get immersiveLyricsTooltip =>
+      _t(zhHans: '沉浸歌词', zhHant: '沉浸歌詞', en: 'Immersive Lyrics', ja: '没入歌詞');
+  String get exitImmersiveLyricsTooltip => _t(
+    zhHans: '退出沉浸歌词',
+    zhHant: '退出沉浸歌詞',
+    en: 'Exit Immersive Lyrics',
+    ja: '没入歌詞を閉じる',
+  );
+  String get backToCurrentLine => _t(
+    zhHans: '回到当前句',
+    zhHant: '回到目前句',
+    en: 'Jump to Current Line',
+    ja: '現在の行へ戻る',
+  );
+  String get listenNow =>
+      _t(zhHans: '现在就听', zhHant: '現在就聽', en: 'Listen Now', ja: '今すぐ聴く');
+  String get folderTitle =>
+      _t(zhHans: '文件夹', zhHant: '資料夾', en: 'Folders', ja: 'フォルダ');
+  String get importLabel =>
+      _t(zhHans: '导入', zhHant: '匯入', en: 'Import', ja: '取り込み');
+  String get searchLibrary =>
+      _t(zhHans: '搜索曲库', zhHant: '搜尋曲庫', en: 'Search Library', ja: 'ライブラリ検索');
+  String get onlineHistoryTooltip => _t(
+    zhHans: '在线播放记录',
+    zhHant: '線上播放紀錄',
+    en: 'Online History',
+    ja: 'オンライン再生履歴',
+  );
+  String allMusicCount(int count) => _t(
+    zhHans: '全部音乐 · $count',
+    zhHant: '全部音樂 · $count',
+    en: 'All Music · $count',
+    ja: 'すべての曲 · $count',
+  );
+  String get appearanceSummaryDefault =>
+      _t(zhHans: '默认底色', zhHant: '預設底色', en: 'Default Canvas', ja: '標準背景');
+  String get appearanceSummaryCustom =>
+      _t(zhHans: '自定义底色', zhHant: '自訂底色', en: 'Custom Canvas', ja: 'カスタム背景');
+  String get storageSectionTitle => _t(
+    zhHans: '缓存与记录',
+    zhHant: '快取與紀錄',
+    en: 'Cache & History',
+    ja: 'キャッシュと履歴',
+  );
+  String get clearActionConfirmTitle =>
+      _t(zhHans: '确认清理', zhHant: '確認清理', en: 'Confirm Clear', ja: '削除の確認');
+  String get clearRecentHistoryConfirm => _t(
+    zhHans: '清空本机最近播放记录？不会删除歌曲、歌单或已缓存音频。',
+    zhHant: '清空本機最近播放紀錄？不會刪除歌曲、歌單或已快取音訊。',
+    en: 'Clear local recent play history? Your tracks, playlists, and cached audio will not be affected.',
+    ja: 'ローカルの再生履歴を削除しますか？曲、プレイリスト、キャッシュ済み音声は削除されません。',
+  );
+  String get audioCacheManageTitle => _t(
+    zhHans: '音频缓存与下载队列',
+    zhHant: '音訊快取與下載佇列',
+    en: 'Audio Cache & Downloads',
+    ja: '音声キャッシュとダウンロード',
+  );
+  String get audioCacheNote => _t(
+    zhHans: '清理封面缓存或播放记录不会影响歌单、喜欢与已保存歌词。',
+    zhHant: '清理封面快取或播放紀錄不會影響歌單、喜歡與已儲存歌詞。',
+    en: 'Clearing artwork cache or play history never affects playlists, favorites, or saved lyrics.',
+    ja: 'ジャケットキャッシュや履歴を削除しても、プレイリスト・お気に入り・歌詞は保持されます。',
+  );
+  String get collapsePlayerTooltip => _t(
+    zhHans: '收起播放器',
+    zhHant: '收合播放器',
+    en: 'Collapse Player',
+    ja: 'プレイヤーを閉じる',
+  );
+}
+
+extension AppStringsContext on BuildContext {
+  AppStrings get l10n => AppStrings.of(this);
+}

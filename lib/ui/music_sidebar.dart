@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../core/l10n.dart';
 import 'server_library.dart';
 import 'style.dart';
 
@@ -15,6 +16,20 @@ const localSections = [
   ('我喜欢', Icons.favorite_outline_rounded),
   ('已缓存', Icons.download_done_rounded),
   ('歌单', Icons.queue_music_rounded),
+];
+
+List<(String, IconData, IconData)> localizedMusicTabs(AppStrings l10n) => [
+  (l10n.tabHome, Icons.home_outlined, Icons.home_rounded),
+  (l10n.tabSearch, Icons.search_rounded, Icons.search_rounded),
+  (l10n.tabLibrary, Icons.library_music_outlined, Icons.library_music_rounded),
+  (l10n.tabMine, Icons.person_outline_rounded, Icons.person_rounded),
+];
+
+List<(String, IconData)> localizedLocalSections(AppStrings l10n) => [
+  (l10n.localAllMusic, Icons.music_note_rounded),
+  (l10n.localFavorites, Icons.favorite_outline_rounded),
+  (l10n.localCached, Icons.download_done_rounded),
+  (l10n.localPlaylists, Icons.queue_music_rounded),
 ];
 
 /// A single, scrollable navigation column; library content stays mounted
@@ -41,11 +56,14 @@ class MusicSidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final tabs = localizedMusicTabs(l10n);
+    final locals = localizedLocalSections(l10n);
     final roomy = MediaQuery.sizeOf(context).width >= 960;
     final colors = context.colors;
     Widget tab(int i) => _Entry(
-      musicTabs[i].$1,
-      page == i ? musicTabs[i].$3 : musicTabs[i].$2,
+      tabs[i].$1,
+      page == i ? tabs[i].$3 : tabs[i].$2,
       page == i,
       () => onPage(i),
     );
@@ -87,7 +105,7 @@ class MusicSidebar extends StatelessWidget {
                       children: [
                         Flexible(
                           child: Text(
-                            musicTabs[2].$1,
+                            tabs[2].$1,
                             style: const TextStyle(
                               fontWeight: FontWeight.w600,
                               fontSize: 13,
@@ -107,7 +125,7 @@ class MusicSidebar extends StatelessWidget {
                         () => onServer(section),
                       )
                   else
-                    for (final (index, item) in localSections.indexed)
+                    for (final (index, item) in locals.indexed)
                       _Entry(
                         item.$1,
                         item.$2,

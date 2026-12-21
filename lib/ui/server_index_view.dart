@@ -22,7 +22,7 @@ class ServerIndexView extends StatefulWidget {
 }
 
 class _ServerIndexViewState extends State<ServerIndexView> {
-  SubsonicClient get _client => widget.gateway.server as SubsonicClient;
+  MusicServer get _client => widget.gateway.server!;
   ServerIndex get _index => widget.library.serverIndex;
   final _filter = TextEditingController();
   IndexStatus? _status;
@@ -143,9 +143,11 @@ class _ServerIndexViewState extends State<ServerIndexView> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  status == null
-                      ? '同步后可按歌名、艺术家或专辑快速筛选。将分页读取当前账号的全部歌曲信息，只缓存索引，不下载音频。'
-                      : '本机索引 · ${status.count} 首 · ${status.synced.toString().substring(0, 16)}',
+                  status != null
+                      ? '本机索引 · ${status.count} 首 · ${status.synced.toString().substring(0, 16)}'
+                      : _client is IndexableServer
+                      ? '逐层只读扫描所选音乐目录及子目录，可随时取消。仅在本机保存曲目信息，不下载音频，不修改服务器文件。'
+                      : '同步后可按歌名、艺术家或专辑快速筛选。将分页读取当前账号的全部歌曲信息，只缓存索引，不下载音频。',
                   style: context.type.bodyMedium?.copyWith(
                     color: context.colors.onSurfaceVariant,
                   ),

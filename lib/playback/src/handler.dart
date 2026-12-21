@@ -138,7 +138,7 @@ final class PlaybackHandler extends BaseAudioHandler
         _state == AudioProcessingState.ready) {
       _ticker ??= Timer.periodic(
         const Duration(milliseconds: 250),
-        (_) => _positions.add(position),
+        (_) => _recordPosition(),
       );
     } else {
       _ticker?.cancel();
@@ -152,6 +152,14 @@ final class PlaybackHandler extends BaseAudioHandler
   bool _attached = false;
   bool _resumeAfterInterruption = false;
   Duration _loadingPosition = Duration.zero;
+  Duration _checkpoint = Duration.zero;
+
+  // Some decoders reset their clock before publishing an error. Reuse normal
+  // player events and visible slider ticks rather than polling in background.
+  void _recordPosition() {
+    _checkpoint = position;
+    if (_positions.hasListener) _positions.add(_checkpoint);
+  }
 
   /// Pause for calls, navigation prompts, or another app's audio focus.
   /// Resume only when this handler was playing before the interruption.
@@ -186,6 +194,7 @@ final class PlaybackHandler extends BaseAudioHandler
   @override
   Duration get position {
     if (_state == AudioProcessingState.loading) return _loadingPosition;
+    if (_state == AudioProcessingState.error) return _checkpoint;
     return _loaded ? _audio.position : Duration.zero;
   }
 
@@ -424,6 +433,7 @@ final class PlaybackHandler extends BaseAudioHandler
     bool playWhenReady = true,
     int? automaticSkips,
     bool retry = false,
+    bool resumeAfterError = false,
   }) async {
     if (index < 0 || index >= tracks.length) return;
     final generation = ++_generation;
@@ -431,7 +441,7 @@ final class PlaybackHandler extends BaseAudioHandler
     final track = tracks[index];
     final prepared = automaticSkips != null ? _upcoming.take(track) : null;
     _upcoming.clear();
-    if (sleepAfterTrack && !retry) _clearSleep();
+    if (sleepAfterTrack && !retry && !resumeAfterError) _clearSleep();
     _retryPage = false;
     this.index = index;
     if (repeat == RepeatMode.shuffle) {
@@ -473,7 +483,7 @@ final class PlaybackHandler extends BaseAudioHandler
         if (generation != _generation) return;
       }
       _state = AudioProcessingState.ready;
-      if (_positions.hasListener) _positions.add(position);
+      _recordPosition();
       if (playing) _beginPlay();
       _publish(itemChanged: true);
       if (generation == _generation &&
@@ -594,7 +604,8 @@ final class PlaybackHandler extends BaseAudioHandler
     _resumeAfterInterruption = false;
     if (current == null || playing) return;
     if (_retryPage) return _forward();
-    if (error != null || _state == AudioProcessingState.completed) {
+    if (error != null) return _load(index, _checkpoint, resumeAfterError: true);
+    if (_state == AudioProcessingState.completed) {
       return skipToQueueItem(index);
     }
     playing = true;
@@ -640,6 +651,7 @@ final class PlaybackHandler extends BaseAudioHandler
     final generation = _generation;
     await _guard(() => _audio.seek(position));
     if (generation == _generation) {
+      _checkpoint = position;
       _upcoming.clear();
       _planUpcoming();
       _broadcastState();
@@ -666,7 +678,7 @@ final class PlaybackHandler extends BaseAudioHandler
       return;
     }
     if (!_loaded) return;
-    if (_positions.hasListener) _positions.add(position);
+    _recordPosition();
     final state = switch (playback.processingState) {
       ProcessingState.completed => AudioProcessingState.completed,
       ProcessingState.buffering ||
@@ -695,6 +707,11 @@ final class PlaybackHandler extends BaseAudioHandler
   }
 
   void _fail(Object? cause) {
+    final clock = position;
+    final reset = _loaded && clock == Duration.zero;
+    _checkpoint = _retryPage
+        ? Duration.zero
+        : _resumePosition(reset ? _checkpoint : clock, duration);
     ++_generation;
     _resumeAfterInterruption = false;
     _attached = false;
@@ -708,7 +725,7 @@ final class PlaybackHandler extends BaseAudioHandler
         ? message
         : '播放失败，请重试';
     _audio.stop().ignore();
-    _positions.add(Duration.zero);
+    _positions.add(_checkpoint);
     _publish();
   }
 
@@ -731,6 +748,7 @@ final class PlaybackHandler extends BaseAudioHandler
     final generation = ++_generation;
     _releaseStream();
     _resumeAfterInterruption = false;
+    _checkpoint = Duration.zero;
     _attached = false;
     _state = AudioProcessingState.idle;
     _clearSleep();
@@ -754,6 +772,11 @@ final class PlaybackHandler extends BaseAudioHandler
   @override
   Future<void> cycleRepeat() async {
     _setMode(RepeatMode.values[(repeat.index + 1) % RepeatMode.values.length]);
+  }
+
+  /// Applies the user's preferred repeat mode before a queue starts.
+  void applyDefaultRepeat(RepeatMode mode) {
+    if (current == null) _setMode(mode);
   }
 
   @override

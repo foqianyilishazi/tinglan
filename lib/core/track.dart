@@ -35,6 +35,7 @@ class Track {
     this.bitrateKbps,
     this.starred = false,
     this.playlistIndex,
+    this.playlistEntryId,
     this.playlistAddedAt,
     this.duration,
     this.source = MusicSource.local,
@@ -53,6 +54,9 @@ class Track {
 
   /// Index in the original server playlist (before filtering and sorting).
   final int? playlistIndex;
+
+  /// Opaque occurrence ID, only kept in the open playlist, never in the index.
+  final String? playlistEntryId;
 
   // Source metadata only. Never infer the decoder output or claim lossless
   // playback based on an extension, a remote query string or a cache name.

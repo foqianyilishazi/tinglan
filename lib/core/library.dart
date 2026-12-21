@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
 import 'artwork_cache.dart';
+import 'downloads.dart';
 import 'online_history.dart';
 import 'native.dart';
 import 'playlist_order.dart';
@@ -108,11 +109,21 @@ class Library extends ChangeNotifier {
   late QueueResume _resume;
   late List<Track> _recentTracks;
   bool _importing = false;
+  bool _disposed = false;
   final _downloads = <String, Future<void>>{};
+  final _downloadTokens = <String, DownloadToken>{};
+  final _downloadTasks = <String, DownloadTask>{};
   bool downloading(Track track) => _downloads.containsKey(track.key);
+  List<DownloadTask> get downloadTasks =>
+      List.unmodifiable(_downloadTasks.values);
+  int get activeDownloadCount => _downloads.length;
   final importProgress = ValueNotifier<double>(0);
+  final downloadProgress = ValueNotifier<int>(0);
 
   List<Track> get tracks => _tracks;
+  List<Track> get cachedTracks => _tracks
+      .where((t) => t.source != MusicSource.local)
+      .toList(growable: false);
   Track? get recent => _recentTracks.firstOrNull;
   List<Track> get recentTracks => _recentTracks;
   PlaybackBookmark? get bookmark => _resume.read();
@@ -153,6 +164,19 @@ class Library extends ChangeNotifier {
     // Invalid values must not be mistaken for a missing legacy setting.
     final value = row['value'];
     return value is String ? value : '';
+  }
+
+  String? readPreference(String key) => _setting('pref.$key');
+
+  void writePreference(String key, String? value) {
+    if (value == null || value.isEmpty) {
+      _db.execute('DELETE FROM settings WHERE name=?', ['pref.$key']);
+    } else {
+      _db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', [
+        'pref.$key',
+        value,
+      ]);
+    }
   }
 
   ServiceKind? get lastService {
@@ -243,6 +267,7 @@ class Library extends ChangeNotifier {
   }
 
   void _forgetHistory(String profile) {
+    _db.execute('DELETE FROM settings WHERE name=?', ['access.$profile']);
     final scopes = _db.select(
       'SELECT scope FROM service_scopes WHERE profile=?',
       [profile],
@@ -328,6 +353,17 @@ class Library extends ChangeNotifier {
           p.key == profile.key ? p.copyWith(name: name) : p,
       ]);
 
+  /// A saved credential may belong to an older login at this same address.
+  /// Only use the last *successful* entry mode for an explicit quick switch.
+  /// Missing or invalid legacy records require manual confirmation.
+  StartupAccess? lastAccess(ServiceProfile profile) {
+    if (profile.kind == ServiceKind.local) return StartupAccess.direct;
+    final mode = _setting('access.${profile.key}');
+    return StartupAccess.values
+        .where((access) => access.name == mode && access.supports(profile))
+        .firstOrNull;
+  }
+
   void rememberService(
     ServiceProfile profile, {
     StartupAccess? startup,
@@ -340,6 +376,10 @@ class Library extends ChangeNotifier {
     _db.execute('BEGIN');
     try {
       if (kind != ServiceKind.local) {
+        _db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', [
+          'access.$key',
+          access?.name ?? '',
+        ]);
         if (historyScope != null) {
           _db.execute('INSERT OR IGNORE INTO service_scopes VALUES(?,?)', [
             historyScope,
@@ -604,21 +644,106 @@ class Library extends ChangeNotifier {
     return rows.isEmpty ? null : _existingCache(track.key);
   }
 
-  Future<void> downloadTrack(Track track, Future<void> Function(String) fetch) {
+  Future<void> downloadTrack(
+    Track track,
+    Future<void> Function(String) fetch,
+  ) => startDownload(track, (path, _, _) => fetch(path));
+
+  Future<void> startDownload(
+    Track track,
+    Future<void> Function(
+      String path,
+      void Function(int received, int? total) onProgress,
+      DownloadToken token,
+    )
+    fetch,
+  ) {
     if (track.source == MusicSource.local || cachedPath(track) != null) {
+      _downloadTasks.remove(track.key);
       return Future.value();
     }
     return _downloads[track.key] ??= Future<void>.microtask(() async {
-      notifyListeners();
-      try {
-        final path = cachePath(track);
-        await fetch(path);
-        cacheTrack(track, path);
-      } finally {
-        _downloads.remove(track.key);
+      final token = DownloadToken();
+      _downloadTokens[track.key] = token;
+      _downloadTasks[track.key] = DownloadTask(track: track);
+      var lastUpdateMs = 0;
+      void report(int received, int? total) {
+        if (_disposed || token.cancelled) return;
+        final current = _downloadTasks[track.key];
+        if (current == null || current.failed) return;
+        _downloadTasks[track.key] = current.copyWith(
+          received: received,
+          total: total,
+        );
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final done = total != null && total > 0 && received >= total;
+        if (done || now - lastUpdateMs >= 120) {
+          lastUpdateMs = now;
+          downloadProgress.value++;
+        }
+      }
+
+      if (!_disposed) {
+        downloadProgress.value++;
         notifyListeners();
       }
+      try {
+        final path = cachePath(track);
+        await fetch(path, report, token);
+        if (_disposed || token.cancelled) {
+          final file = File(path);
+          if (await file.exists()) await file.delete();
+          throw const MusicError('下载已取消');
+        }
+        cacheTrack(track, path);
+        _downloadTasks.remove(track.key);
+      } catch (error) {
+        if (token.cancelled || _disposed) {
+          _downloadTasks.remove(track.key);
+          if (error is MusicError) rethrow;
+          throw const MusicError('下载已取消');
+        }
+        final message = error is MusicError ? error.message : '下载失败，请稍后重试';
+        _downloadTasks[track.key] =
+            (_downloadTasks[track.key] ?? DownloadTask(track: track)).copyWith(
+              error: message,
+            );
+        rethrow;
+      } finally {
+        _downloads.remove(track.key);
+        _downloadTokens.remove(track.key);
+        if (!_disposed) {
+          downloadProgress.value++;
+          notifyListeners();
+        }
+      }
     });
+  }
+
+  void cancelDownload(Track track) {
+    final token = _downloadTokens[track.key];
+    if (token != null) {
+      token.cancel();
+      return;
+    }
+    if (_downloadTasks.remove(track.key) != null && !_disposed) {
+      downloadProgress.value++;
+      notifyListeners();
+    }
+  }
+
+  void dismissDownload(Track track) {
+    if (_downloads.containsKey(track.key)) return;
+    if (_downloadTasks.remove(track.key) != null && !_disposed) {
+      downloadProgress.value++;
+      notifyListeners();
+    }
+  }
+
+  int cachedFileBytes(Track track) {
+    if (track.source == MusicSource.local) return 0;
+    final path = _existingCache(track.key);
+    return path == null ? 0 : File(path).lengthSync();
   }
 
   int get cacheBytes {
@@ -642,7 +767,29 @@ class Library extends ChangeNotifier {
       track.id,
     ]);
     _reload();
-    notifyListeners();
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Remove cached audio files while preserving playlists and saved lyrics.
+  Future<int> clearCache({bool Function(Track)? skip}) async {
+    final targets = cachedTracks
+        .where((track) => !(skip?.call(track) ?? false))
+        .toList(growable: false);
+    if (targets.isEmpty) return 0;
+    for (final track in targets) {
+      final path = cachedPath(track);
+      if (path != null) {
+        final file = File(path);
+        if (await file.exists()) await file.delete();
+      }
+      _db.execute('DELETE FROM cached_tracks WHERE source=? AND id=?', [
+        track.source.name,
+        track.id,
+      ]);
+    }
+    _reload();
+    if (!_disposed) notifyListeners();
+    return targets.length;
   }
 
   String? lyric(String key) {
@@ -781,7 +928,14 @@ class Library extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    for (final token in _downloadTokens.values.toList()) {
+      token.cancel();
+    }
+    _downloadTokens.clear();
+    _downloadTasks.clear();
     importProgress.dispose();
+    downloadProgress.dispose();
     _serverIndex?.dispose();
     _db.dispose();
     super.dispose();

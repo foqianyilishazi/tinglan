@@ -56,6 +56,35 @@ class ArtworkCache {
     if (dir.existsSync()) dir.deleteSync(recursive: true);
   }
 
+  Future<int> totalBytes() async {
+    if (!await _root.exists()) return 0;
+    var total = 0;
+    await for (final dir in _root.list(followLinks: false)) {
+      if (dir is! Directory) continue;
+      try {
+        await for (final entity in dir.list(followLinks: false)) {
+          if (entity is! File || !entity.path.endsWith('.art')) continue;
+          final stat = await entity.stat();
+          if (stat.type == FileSystemEntityType.file) total += stat.size;
+        }
+      } on FileSystemException {
+        if (dir.existsSync()) rethrow;
+      }
+    }
+    return total;
+  }
+
+  Future<int> clearAll() async {
+    final bytes = await totalBytes();
+    _pending.clear();
+    _sizes.clear();
+    _indexed = null;
+    if (await _root.exists()) {
+      await _root.delete(recursive: true);
+    }
+    return bytes;
+  }
+
   Future<Uint8List?> _load(
     String path,
     Future<Uint8List?> Function() fetch,

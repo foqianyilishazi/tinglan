@@ -2,6 +2,8 @@ import Cocoa
 import FlutterMacOS
 
 class MainFlutterWindow: NSWindow {
+  private var desktopPanels: DesktopPanelsController?
+
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
     // Match the Flutter launch surface before its first frame arrives.
@@ -19,7 +21,10 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     registerServerLogins(flutterViewController.engine.binaryMessenger)
-
+    desktopPanels = DesktopPanelsController(
+      messenger: flutterViewController.engine.binaryMessenger,
+      mainWindow: self
+    )
     super.awakeFromNib()
     title = "听澜"
 

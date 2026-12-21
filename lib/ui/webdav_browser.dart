@@ -29,6 +29,7 @@ class WebDavBrowser extends StatefulWidget {
     required this.player,
     required this.library,
     required this.onSearch,
+    this.onIndex,
     this.header,
   });
   final Widget? header;
@@ -37,6 +38,7 @@ class WebDavBrowser extends StatefulWidget {
   final Player player;
   final Library library;
   final VoidCallback onSearch;
+  final VoidCallback? onIndex;
 
   @override
   State<WebDavBrowser> createState() => _WebDavBrowserState();
@@ -92,6 +94,12 @@ class _WebDavBrowserState extends State<WebDavBrowser> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (current == null && widget.onIndex != null)
+                IconButton(
+                  tooltip: '同步曲库',
+                  onPressed: widget.onIndex,
+                  icon: const Icon(Icons.cloud_sync_outlined),
+                ),
               IconButton(
                 tooltip: '搜索音乐目录',
                 onPressed: widget.onSearch,
