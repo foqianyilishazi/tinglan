@@ -942,10 +942,22 @@ class _NavigationSurface extends StatelessWidget {
     final panel = DecoratedBox(
       decoration: BoxDecoration(
         color: colors.surfaceContainerLowest.withValues(
-          alpha: opaque ? 1 : .88,
+          alpha: opaque ? 1 : .78,
         ),
         borderRadius: radius,
-        border: Border.all(color: colors.outlineVariant),
+        border: Border.all(
+          color: colors.outlineVariant.withValues(alpha: opaque ? 1 : .72),
+        ),
+        gradient: opaque
+            ? null
+            : LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  colors.surfaceContainerLowest.withValues(alpha: .84),
+                  colors.primaryContainer.withValues(alpha: .34),
+                ],
+              ),
       ),
       child: child,
     );

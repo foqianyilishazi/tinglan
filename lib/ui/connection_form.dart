@@ -61,8 +61,9 @@ class _ConnectionFormState extends State<ConnectionForm> {
 
   String get _help => switch (widget.kind) {
     ServiceKind.meting =>
-      '用${_source.label}试搜「音乐」。${_compatible ? '请填写完整的接口地址。' : '公开接口可不填 API Token。请勿填写管理密钥。'}',
-    ServiceKind.webdav => '填写可读取的 HTTPS 音乐目录。匿名访问时，用户名和密码同时留空。',
+      _compatible
+          ? '后台已接入网易云、QQ 音乐、汽水音乐和酷狗音乐，搜索时显示每首歌的来源。请填写完整的接口地址。'
+          : '用${_source.label}试搜「音乐」。公开接口可不填 API Token。请勿填写管理密钥。',
     ServiceKind.audioStation =>
       '填写群晖 DSM 的 HTTPS 地址和有 Audio Station 权限的账号。启用两步验证时请填写动态验证码。',
     ServiceKind.plex =>
@@ -532,7 +533,7 @@ class _ConnectionFormState extends State<ConnectionForm> {
               ),
             ),
             const Divider(indent: 52, endIndent: 16),
-            if (_meting) ...[
+            if (_meting && !_compatible) ...[
               DropdownButtonFormField<MusicSource>(
                 initialValue: _source,
                 isExpanded: true,
@@ -553,6 +554,8 @@ class _ConnectionFormState extends State<ConnectionForm> {
                       },
               ),
               const Divider(indent: 52, endIndent: 16),
+            ],
+            if (_meting) ...[
               CheckboxListTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                 controlAffinity: ListTileControlAffinity.leading,

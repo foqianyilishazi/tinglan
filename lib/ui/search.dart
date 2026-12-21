@@ -43,6 +43,9 @@ class _SearchPageState extends State<SearchPage> {
       ? MusicSource.local
       : widget.initialSource;
   int _limit = 100;
+  bool get _aggregate =>
+      widget.service?.kind == ServiceKind.meting &&
+      widget.service?.compatible == true;
 
   @override
   void didUpdateWidget(SearchPage oldWidget) {
@@ -66,6 +69,7 @@ class _SearchPageState extends State<SearchPage> {
 
   String get _query => _input.text.trim();
   bool get _local => _source == MusicSource.local;
+
   List<MusicSource> get _sources {
     if (widget.gateway.server != null) {
       return [widget.gateway.serverSource, MusicSource.local];
@@ -73,12 +77,15 @@ class _SearchPageState extends State<SearchPage> {
     if (widget.service?.kind == ServiceKind.local) {
       return const [MusicSource.local];
     }
+    if (_aggregate) return const [MusicSource.local, MusicSource.kugou];
     return const [MusicSource.local, ...MusicSource.metingSources];
   }
 
   String _label(MusicSource source) =>
       source == MusicSource.local && _collection.hasIndex
       ? '本机与索引'
+      : _aggregate && source != MusicSource.local
+      ? '四大音源'
       : widget.gateway.server != null && source == widget.gateway.serverSource
       ? widget.service?.kind.label ?? source.label
       : source.label;

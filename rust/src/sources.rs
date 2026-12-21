@@ -78,6 +78,47 @@ fn duration_ms(row: &Value, server: &str) -> Option<u64> {
 }
 
 pub fn normalize(args: &Value) -> Option<Value> {
+    if args["server"].as_str().is_none() {
+        if args["op"] != "search" {
+            return None;
+        }
+        let raw = &args["data"];
+        let rows = raw.get("data").unwrap_or(raw).as_array()?;
+        let mut seen = HashSet::new();
+        let mut tracks = Vec::new();
+        for row in rows {
+            let Some(server) = row
+                .get("source")
+                .or_else(|| row.get("server"))
+                .and_then(|value| value.as_str())
+            else {
+                continue;
+            };
+            if !matches!(server, "netease" | "tencent" | "qishui" | "kugou") {
+                continue;
+            }
+            let Some(Value::Array(normalized)) = normalize(&json!({
+                "server": server,
+                "op": "search",
+                "data": [row]
+            })) else {
+                continue;
+            };
+            for mut track in normalized {
+                let Some(id) = track["id"].as_str() else {
+                    continue;
+                };
+                if seen.insert(format!("{server}:{id}")) {
+                    track["source"] = Value::String(server.to_owned());
+                    tracks.push(track);
+                }
+            }
+            if tracks.len() >= 100 {
+                break;
+            }
+        }
+        return Some(Value::Array(tracks));
+    }
     let server = args["server"].as_str()?;
     if !matches!(server, "netease" | "tencent" | "qishui" | "kugou") {
         return None;

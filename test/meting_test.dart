@@ -29,6 +29,26 @@ MetingClient _client(MockClientHandler handler, {String token = ''}) =>
     );
 
 void main() {
+  test('aggregate search omits server and preserves per-row source', () async {
+    final requests = <http.Request>[];
+    final gateway = Gateway(
+      () => _api.toString(),
+      aggregateMeting: true,
+      client: () => MockClient((request) async {
+        requests.add(request);
+        return _json([
+          {'id': 'n1', 'name': '网易歌曲', 'artist': '歌手', 'source': 'netease'},
+          {'id': 'k1', 'title': '酷狗歌曲', 'author': '歌手', 'server': 'kugou'},
+        ]);
+      }),
+    );
+    final songs = await gateway.search(MusicSource.kugou, '音乐');
+    expect(requests.single.url.queryParameters, {'type': 'search', 'id': '音乐'});
+    expect(songs.map((song) => song.source), [
+      MusicSource.netease,
+      MusicSource.kugou,
+    ]);
+  });
   test(
     'direct Meting routes four sources, honors units and refreshes media',
     () async {

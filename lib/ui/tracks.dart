@@ -110,6 +110,9 @@ class SongRow extends StatelessWidget {
               final wide = box.maxWidth >= 340 + scale.scale(15) * 18;
               final subtitle = [
                 if (song.artist.isNotEmpty) song.artist,
+                if (song.source != MusicSource.local &&
+                    MusicSource.metingSources.contains(song.source))
+                  song.source.label,
                 if (!wide && song.album.isNotEmpty) song.album,
               ].join(' · ');
               return Padding(

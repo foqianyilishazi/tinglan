@@ -52,6 +52,7 @@ class Gateway {
     this.artworkCache,
     this.server,
     MusicSource? serverSource,
+    this.aggregateMeting = false,
   }) : serverSource = server?.source ?? serverSource ?? MusicSource.subsonic,
        _historyScope = historyScope,
        _client = client ?? http.Client.new,
@@ -64,6 +65,7 @@ class Gateway {
   final MetingClient? meting;
   final MusicServer? server;
   final MusicSource serverSource;
+  final bool aggregateMeting;
   // Playlist IDs are scoped to a single login. Never persist server paths or
   // apply one account's view preferences to another account.
   final playlistOrders = <String, PlaylistOrder>{};
@@ -123,12 +125,24 @@ class Gateway {
       throw const MusicError('该服务不支持这个音源');
     }
     if (meting != null) return meting!.search(source, keyword.trim());
-    final result = await _request(source, 'search', keyword.trim());
+    final result = await _request(
+      source,
+      'search',
+      keyword.trim(),
+      aggregate: aggregateMeting,
+    );
     if (result is! List) throw const MusicError('网关没有返回有效的歌曲列表');
     return result
+        .whereType<Map>()
         .map(
-          (row) => Track.fromMap(row as Map<String, Object?>, source: source),
+          (row) => Track.fromMap(
+            row.cast<String, Object?>(),
+            source: aggregateMeting
+                ? sourceFromName(row['source'] ?? row['server'])
+                : source,
+          ),
         )
+        .where((track) => MusicSource.metingSources.contains(track.source))
         .toList(growable: false);
   }
 
@@ -363,20 +377,27 @@ class Gateway {
     }
   }
 
-  Future<Object?> _request(MusicSource source, String type, String id) async {
+  Future<Object?> _request(
+    MusicSource source,
+    String type,
+    String id, {
+    bool aggregate = false,
+  }) async {
     if (_closed) throw const MusicError('音乐服务已断开');
     final uri = gatewayUri(address());
     if (uri == null) throw const MusicError('请先在「我的」设置授权网关');
     final client = _client();
     _pending.add(client);
     try {
+      final query = <String, String>{'type': type, 'id': id};
+      if (!aggregate) query['server'] = source.name;
       final bytes = await _fetch(
         client,
-        uri.replace(
-          queryParameters: {'server': source.name, 'type': type, 'id': id},
-        ),
+        uri.replace(queryParameters: query),
       ).timeout(const Duration(seconds: 12));
-      final result = await Isolate.run(() => _decode(bytes, source.name, type));
+      final result = await Isolate.run(
+        () => _decode(bytes, aggregate ? null : source.name, type),
+      );
       if (_closed || gatewayUri(address()) != uri) {
         throw const MusicError('网关已切换，请重新尝试');
       }
@@ -442,7 +463,7 @@ Future<Uint8List> _fetch(
   return body.takeBytes();
 }
 
-Object? _decode(Uint8List bytes, String server, String type) {
+Object? _decode(Uint8List bytes, String? server, String type) {
   final data = jsonDecode(utf8.decode(bytes));
   if (data is Map && data['success'] == false) {
     throw const MusicError('网关请求失败，请稍后重试');
@@ -451,5 +472,5 @@ Object? _decode(Uint8List bytes, String server, String type) {
     if (data is Map && data.containsKey('data')) return data['data'];
     return data;
   }
-  return nativeRequest({'op': type, 'server': server, 'data': data});
+  return nativeRequest({'op': type, 'server': ?server, 'data': data});
 }

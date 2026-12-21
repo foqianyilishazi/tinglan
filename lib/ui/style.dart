@@ -57,13 +57,16 @@ ThemeData playerTheme(
   final Color onPrimaryContainer;
 
   if (isDefaultOcean) {
-    panel = dark ? const Color(0xff1c1e24) : Colors.white;
-    container = dark ? const Color(0xff252730) : const Color(0xffedf0f6);
-    containerHigh = dark ? const Color(0xff2b2e38) : const Color(0xfff3f5fa);
-    containerHighest = dark ? const Color(0xff333743) : const Color(0xffe6e9f2);
-    onSurface = dark ? const Color(0xfff2f7ff) : const Color(0xff151721);
-    onSurfaceVariant = dark ? const Color(0xffb7bbc8) : const Color(0xff5b6274);
-    outlineVariant = dark ? const Color(0xff363944) : const Color(0xffe3e5ed);
+    // The default theme is intentionally warm and atmospheric rather than a
+    // flat blue/white canvas. Keep surfaces opaque; glass is reserved for
+    // navigation and transient controls to avoid excessive blur work.
+    panel = dark ? const Color(0xff1f2027) : const Color(0xfffffcfa);
+    container = dark ? const Color(0xff282932) : const Color(0xfff2ece9);
+    containerHigh = dark ? const Color(0xff31323d) : const Color(0xfff8f2f0);
+    containerHighest = dark ? const Color(0xff3b3c48) : const Color(0xffebe2df);
+    onSurface = dark ? const Color(0xfffbf7f6) : const Color(0xff211b20);
+    onSurfaceVariant = dark ? const Color(0xffc8bdc5) : const Color(0xff6e626b);
+    outlineVariant = dark ? const Color(0xff45424b) : const Color(0xffe5d9d7);
     primaryContainer = dark
         ? preset.darkPrimaryContainer
         : preset.lightPrimaryContainer;
