@@ -10,10 +10,16 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2022]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          persist-credentials: false
+      - name: Check out 0.1.8+9 upgrade baseline
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: a7dda274bf7feea4534eb69aab4c9cadb495e548
+          path: baseline
           persist-credentials: false
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
         with:
@@ -27,38 +33,98 @@ jobs:
       - name: Resolve locked packages via pub.dev
         shell: bash
         run: |
-          sed -i 's#https://pub.flutter-io.cn#https://pub.dev#g' pubspec.lock
-          flutter pub get --enforce-lockfile
-      - name: Build and smoke test Debian package
+          for src in baseline .; do
+            (cd "$src" && sed -i 's#https://pub.flutter-io.cn#https://pub.dev#g' pubspec.lock && flutter pub get --enforce-lockfile)
+          done
+      - name: Debian install, upgrade, launch and purge
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         if: runner.os == 'Linux'
         run: |
+          (cd baseline && bash tool/package-linux.sh)
           bash tool/package-linux.sh
-          dpkg-deb -x build/installers/*.deb "$RUNNER_TEMP/root"
-          app="$RUNNER_TEMP/root/opt/tinglan/openm"
-          ldd "$app"
-          status=0
-          timeout 12s xvfb-run -a "$app" > "$RUNNER_TEMP/start.log" 2>&1 || status=$?
-          cat "$RUNNER_TEMP/start.log"
-          test "$status" = 124
-          if grep -Ei 'Unhandled Exception|Failed to load dynamic library' "$RUNNER_TEMP/start.log"; then exit 1; fi
-      - name: Build and smoke test Windows installer
+          export XDG_DATA_HOME="$RUNNER_TEMP/tinglan-data"
+          app=/opt/tinglan/openm
+          launch() {
+            ldd "$app"
+            status=0
+            timeout 12s xvfb-run -a "$app" > "$RUNNER_TEMP/start.log" 2>&1 || status=$?
+            cat "$RUNNER_TEMP/start.log"
+            test "$status" = 124
+            if grep -Ei 'Unhandled Exception|Failed to load dynamic library' "$RUNNER_TEMP/start.log"; then exit 1; fi
+          }
+          python3 tool/desktop_fixture.py clean
+          sudo dpkg -i baseline/build/installers/*.deb
+          test "$(dpkg-query -W -f='${Version}' tinglan)" = '0.1.8+9'
+          launch
+          python3 tool/desktop_fixture.py seed
+          version=$(awk '/^version:/ {print $2}' pubspec.yaml)
+          dpkg --compare-versions "$version" gt '0.1.8+9'
+          sudo dpkg -i build/installers/*.deb
+          test "$(dpkg-query -W -f='${Version}' tinglan)" = "$version"
+          cmp "$app" build/linux/x64/release/bundle/openm
+          cmp /opt/tinglan/lib/libapp.so build/linux/x64/release/bundle/lib/libapp.so
+          python3 tool/desktop_fixture.py installed
+          launch
+          python3 tool/desktop_fixture.py started
+          sudo dpkg --purge tinglan
+          test ! -e "$app"
+          test ! -e /usr/share/applications/app.openm.openm.desktop
+          test ! -e /usr/share/pixmaps/tinglan.png
+          python3 tool/desktop_fixture.py removed
+      - name: Windows install, upgrade, launch and uninstall
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
-          flutter build windows --release
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          & $compiler tool\tinglan.iss
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $setup = Get-Item build\installers\*.exe
           $dest = Join-Path $env:RUNNER_TEMP 'tinglan'
-          $install = Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/NORESTART',"/DIR=$dest" -Wait -PassThru
-          if ($install.ExitCode) { throw 'Installation failed' }
-          Get-Item "$dest\openm_core.dll", "$dest\libmpv-2.dll", "$dest\data\app.so"
-          $app = Start-Process "$dest\openm.exe" -PassThru
-          if ($app.WaitForExit(12000)) { throw 'Early exit' }
-          if (!$app.Responding -or !$app.MainWindowHandle) { throw 'Missing window' }
-          $app.Kill()
+          function Check-Fixture($stage) {
+            python tool/desktop_fixture.py $stage
+            if ($LASTEXITCODE) { throw "Library check failed: $stage" }
+          }
+          function Build-Setup {
+            flutter build windows --release
+            if ($LASTEXITCODE) { throw 'Build failed' }
+            & $compiler tool\tinglan.iss
+            if ($LASTEXITCODE) { throw 'Packaging failed' }
+          }
+          function Install-Setup($setup) {
+            $install = Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/NORESTART',"/DIR=$dest" -Wait -PassThru
+            if ($install.ExitCode) { throw 'Installation failed' }
+            Get-Item "$dest\openm_core.dll", "$dest\libmpv-2.dll", "$dest\data\app.so"
+          }
+          function Start-Player {
+            $app = Start-Process "$dest\openm.exe" -PassThru
+            if ($app.WaitForExit(12000)) { throw 'Early exit' }
+            if (!$app.Responding -or !$app.MainWindowHandle) { throw 'Missing window' }
+            $app.Kill()
+            $app.WaitForExit()
+          }
+          Push-Location baseline
+          Build-Setup
+          Pop-Location
+          Build-Setup
+          Check-Fixture clean
+          Install-Setup (Get-Item baseline\build\installers\*.exe)
+          $old = (Get-Item "$dest\openm.exe").VersionInfo.FileVersionRaw
+          if ($old -ne [version]'0.1.8.9') { throw "Unexpected baseline: $old" }
+          Start-Player
+          Check-Fixture seed
+          $setup = Get-Item build\installers\*.exe
+          Install-Setup $setup
+          if ((Get-Item "$dest\openm.exe").VersionInfo.FileVersionRaw -le $old) { throw 'No upgrade' }
+          foreach ($part in 'openm.exe','data\app.so') {
+            if ((Get-FileHash "$dest\$part").Hash -ne (Get-FileHash "build\windows\x64\runner\Release\$part").Hash) { throw "Stale $part" }
+          }
+          Check-Fixture installed
+          Start-Player
+          Check-Fixture started
+          $uninstaller = Get-Item "$dest\unins000.exe"
+          $remove = Start-Process $uninstaller.FullName -ArgumentList '/VERYSILENT','/NORESTART' -Wait -PassThru
+          if ($remove.ExitCode -or (Test-Path "$dest\openm.exe") -or (Test-Path "$dest\data\app.so")) { throw 'Uninstall failed' }
+          Check-Fixture removed
           Get-FileHash $setup.FullName
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

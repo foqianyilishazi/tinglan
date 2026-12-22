@@ -29,7 +29,7 @@
 
 - Ubuntu 24.04 amd64：准备 Flutter Linux、Rust、libmpv-dev、dpkg 后执行 `bash tool/package-linux.sh`。生成 deb 并检查控制信息和文件清单。
 - Windows x64：准备 Flutter Windows、MSVC、Rust MSVC、Inno Setup 6.3+，先 `flutter build windows --release`，再 `ISCC.exe tool\tinglan.iss`。目标机需有 VC++ x64 运行库。
-- 产物在 `build/installers/`。需在干净机器安装、启动、导入、播放、升级、卸载验证，检查原生库、数据保留和签名。脚本本身不是已验收的安装包。
+- 产物在 `build/installers/`。从 `main` 手动运行 `gh workflow run desktop.yml --ref main`，在 GitHub 托管的临时机器上重建 0.1.8+9，安装、启动、写入测试曲库，再覆盖升级至当前版本并启动、卸载。检查新二进制、旧库重新打开、SQLite 完整性、WAV 文件、收藏、歌单和语言设置。仅上传当前安装包，不上传测试数据。测试直接写入临时库，不代替真实导入、播放、签名及用户环境验收。
 - 曲库基线：`flutter test --no-pub --dart-define=OPENM_LARGE_LIBRARY=true --dart-define=OPENM_LIBRARY_100K=true test/large_library_test.dart -r expanded`。两个开关分别启用一万首和十万首，可单独使用。测试在临时目录生成 SQLite 记录和空文件，分别计时打开曲库、读取完整歌单，再逐首核对顺序。计时不含生成和清理数据，不测真实音频解码、界面流畅度、续航或持续播放。
 
 新版 Flutter 渲染预览（模拟数据）：[桌面续播](tinglan-resume.png) · [手机续播](tinglan-resume-phone.png) · [桌面播放页](tinglan-player-desktop.png) · [手机播放页](tinglan-player-phone.png) · [桌面播放栏](mode-desktop.png) · [深色手机](navidrome-mini.png) · [Meting](tinglan-search.png) · [本地导入](tinglan-empty.png)。
