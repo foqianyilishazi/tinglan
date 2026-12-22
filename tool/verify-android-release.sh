@@ -14,6 +14,9 @@ badging=$("$tools/aapt" dump badging "$apk")
 "$tools/zipalign" -c -P 16 4 "$apk"
 unzip -tq "$apk"
 entries=$(unzip -Z1 "$apk")
+if grep '^lib/' <<< "$entries" | grep -Ev '^lib/arm64-v8a/' >/dev/null; then
+  fail 'Unexpected ABI in ARM64 APK'
+fi
 for lib in libapp.so libflutter.so libopenm_core.so; do
   grep -Fxq "lib/arm64-v8a/$lib" <<< "$entries" || fail "Missing ARM64 $lib"
 done

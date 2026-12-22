@@ -47,6 +47,15 @@ android {
             keyPassword = releaseKeys["KEY_PASSWORD"]
         }
     }
+    // Flutter defaults to all supported ABIs even for an explicit ARM64 build.
+    // Do not advertise ABIs that only supply SQLite/JNI, not the player.
+    if (providers.gradleProperty("target-platform").orNull == "android-arm64" &&
+        providers.gradleProperty("split-per-abi").orNull != "true") {
+        buildTypes.configureEach {
+            ndk.abiFilters.clear()
+            ndk.abiFilters.add("arm64-v8a")
+        }
+    }
     buildTypes {
         release {
             signingConfig = signingConfigs.findByName("openmRelease")
