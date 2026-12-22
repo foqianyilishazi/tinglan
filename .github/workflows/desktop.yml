@@ -1,0 +1,68 @@
+name: Desktop candidates
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
+        with:
+          flutter-version: '3.38.5'
+          channel: stable
+      - name: Linux prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libmpv-dev libsqlite3-dev zenity xvfb xauth
+      - name: Resolve locked packages via pub.dev
+        shell: bash
+        run: |
+          sed -i 's#https://pub.flutter-io.cn#https://pub.dev#g' pubspec.lock
+          flutter pub get --enforce-lockfile
+      - name: Build and smoke test Debian package
+        if: runner.os == 'Linux'
+        run: |
+          bash tool/package-linux.sh
+          dpkg-deb -x build/installers/*.deb "$RUNNER_TEMP/root"
+          app="$RUNNER_TEMP/root/opt/tinglan/openm"
+          ldd "$app"
+          status=0
+          timeout 12s xvfb-run -a "$app" > "$RUNNER_TEMP/start.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/start.log"
+          test "$status" = 124
+          if grep -Ei 'Unhandled Exception|Failed to load dynamic library' "$RUNNER_TEMP/start.log"; then exit 1; fi
+      - name: Build and smoke test Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          flutter build windows --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $compiler tool\tinglan.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $setup = Get-Item build\installers\*.exe
+          $dest = Join-Path $env:RUNNER_TEMP 'tinglan'
+          $install = Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/NORESTART',"/DIR=$dest" -Wait -PassThru
+          if ($install.ExitCode) { throw 'Installation failed' }
+          Get-Item "$dest\openm_core.dll", "$dest\libmpv-2.dll", "$dest\data\app.so"
+          $app = Start-Process "$dest\openm.exe" -PassThru
+          if ($app.WaitForExit(12000)) { throw 'Early exit' }
+          if (!$app.Responding -or !$app.MainWindowHandle) { throw 'Missing window' }
+          $app.Kill()
+          Get-FileHash $setup.FullName
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Tinglan-${{ matrix.os }}-${{ github.sha }}
+          path: build/installers/*
+          if-no-files-found: error
+          retention-days: 7
