@@ -15,7 +15,8 @@
 
 - iOS：主应用与 ListeningWidget 已导出 App Store Connect 分发签名 IPA，未上传。执行 `bash tool/verify-ios-release.sh <ipa>` 检查签名、描述文件、团队一致性、应用标识、版本、调试权限与 Rust 框架。此包不是可直接侧载的开发包；TestFlight、真机验收和 CarPlay 授权独立进行。
 - Android：ARM64 迁移调试包已核对应用 ID、签名证书与 v0.1.7 发布附件一致，构建号由 8 增至 9。它不是正式签名包，未做真机覆盖安装验证。
-- 仅手动触发 GitHub Actions 的 `Desktop candidates`，从 main 构建桌面候选包，下载时核对提交和摘要；不会发布 Release 或上传移动端包。
+- macOS ARM64：`local-adhoc` ZIP 仅用于本地测试，已复验归档签名完整性，未经 Developer ID 签名和公证，不作为正式安装包。
+- Windows x64 已在临时构建机安装并检查窗口响应；Ubuntu 24.04 amd64 已解包并在虚拟显示器下启动 12 秒。两者还需真实播放及升级验收。仅手动触发 GitHub Actions 的 `Desktop candidates`，不会发布 Release 或上传移动端包。
 
 ### 调试版换签前的迁移
 
@@ -95,12 +96,17 @@ xcodebuild -workspace macos/Runner.xcworkspace -scheme Runner -configuration Rel
 - Android ARM64：未注入凭据时 Release 不再使用调试签名。由发布负责人在受保护的构建环境注入 `OPENM_ANDROID_STORE_FILE`（仓库外的密钥库绝对路径）、`OPENM_ANDROID_STORE_PASSWORD`、`OPENM_ANDROID_KEY_ALIAS`、`OPENM_ANDROID_KEY_PASSWORD`。不要把密钥或密码写入源码、日志或命令行。用可信记录中的正式签名证书 SHA-256（64 位十六进制，不含冒号）设置 `OPENM_ANDROID_CERT_SHA256`，不要从待验 APK 反向指定。
 
 ```sh
-flutter build apk --release --target-platform android-arm64
-bash tool/verify-android-release.sh build/app/outputs/flutter-apk/app-release.apk
+bash tool/package-android-release.sh
 ```
 
 - 校验脚本检查应用 ID、版本、禁用调试、压缩完整性、ZIP 对齐、ARM64 核心库、签名和证书指纹。仅在通过后记录 APK 摘要。正式密钥与调试密钥不同，不能直接覆盖调试安装；先验证迁移和备份，再安排切换。
-- iOS 要完成签名、真机安装和 TestFlight 验收；macOS 要完成 Developer ID 签名、公证及新机器安装验证。Windows/Linux 需分别构建和验证整包后再列为正式支持。
+- iOS 已完成本地发行 IPA 签名，未上传。macOS 按上文编译 ARM64 Release，再执行 `bash tool/package-macos-release.sh local` 做离线演练。正式分发须在 Xcode 配置 Developer ID Application，使用 `security find-identity -v -p codesigning` 核对并设置 `OPENM_MAC_CERT_SHA1`（40 位证书指纹）。执行 `xcrun notarytool store-credentials openm-notary` 交互保存凭据，设置 `OPENM_NOTARY_PROFILE=openm-notary`。仅在允许向 Apple 提交 macOS 包时运行 `bash tool/package-macos-release.sh notarize`。脚本逐层签名、公证、装订并复验归档，不上传 iOS 包。新机器安装仍需实测。
+- 真实 Meting 联调仅在 macOS 手动运行。用“钥匙串访问”新建密码项目：名称 `openm-meting`，账户为受信任的完整主机名（不含协议和路径），密码为该站 Token。确保安装 `ffprobe`，将下方示例主机替换为该账户。凭据不放进环境变量、启动参数、仓库或附件。一次聚合搜索，每源首条分别探测音频片段、歌词、封面；不跟随媒体重定向，不代替真机播放验收。
+
+```sh
+flutter test --no-pub --dart-define=OPENM_METING_HOST=music.example --dart-define=OPENM_QUERY=晴天 tool/live_meting_test.dart -r expanded
+```
+
 - 真机验收：升级保留曲库与登录、四源搜索到播放及歌词封面、锁屏和来电恢复、断网后缓存续播、切换账号不串数据。记录系统版本、服务版本、构建号与复现结果。未获授权的车载功能不列入发布承诺。
 
 ## 听澜界面与曲库更新
