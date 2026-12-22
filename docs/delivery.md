@@ -5,6 +5,9 @@
 [发布说明与五端安装指南](release-0.2.0.md)。以下命令从项目根目录执行，不会发布 Release。
 
 - Android：`java tool/AndroidSigning.java aab tinglan-release.p12` 使用已有密钥打商店包，换成 `apk` 打直装包。核对独立保存的正式指纹，密码只在本机弹窗输入。`bash tool/verify-android-bundle.sh 文件.aab` 使用 JDK 17+、AGP 8.11.1 的 Gradle 缓存检查 protobuf 清单、ARM64 库及逐项 JAR 签名；与 APK 共用 `OPENM_ANDROID_CERT_SHA256`。
+- iOS：先运行 `bash tool/package-ios-release.sh preflight`，检查本机工具和发行身份。存在多个团队时，通过本机环境变量 `OPENM_IOS_TEAM_ID` 指定团队；不要将团队配置写入仓库。预检不代表描述文件有效。
+  - `bash tool/package-ios-release.sh rehearse /路径/Tinglan.xcarchive` 校验归档的应用 ID、版本和团队，临时导出并验签，完成后删除临时 IPA。不启用描述文件更新。
+  - 仅获准让 Xcode 联网更新描述文件时运行 `bash tool/package-ios-release.sh build`。从源码归档，固定本地导出，不自动改构建号、不上传。版本目录或候选根目录已有同名 IPA 时停止。独立验包使用 `bash tool/verify-ios-release.sh 文件.ipa`；设置上述团队变量可额外核对预期团队。
 - macOS：在具有 `aarch64-apple-darwin` 和 `x86_64-apple-darwin` 的 Rust 工具链环境执行 `bash tool/build-macos-universal.sh`，再执行 `bash tool/package-macos-release.sh local universal`。每个 Mach-O 都要有两种架构，Rust 两个导出也要逐架构通过。`bash tool/package-macos-release.sh preflight` 仅检查工具、Developer ID 身份和公证档案名，不联网验证凭据。正式配置见下文；仅获准提交时才用 `notarize universal`。
 - 打包脚本输出到 `build/candidates/`。将核验过的候选文件按原名放入版本子目录，不覆盖旧包；从该目录对下面八份文件生成 `SHA256SUMS`（文件名不带目录）。保留独立可信的校验记录，不能靠重算清单消除不匹配。
 - 在 macOS 安装 Xcode、Android SDK Build Tools 36、Python 3、支持 zstd 的 tar 和已认证的 `gh`。从可信记录设置 `OPENM_ANDROID_CERT_SHA256`，保留 `build/deliverables/` 中原始 v0.1.7 调试 APK，然后执行：
