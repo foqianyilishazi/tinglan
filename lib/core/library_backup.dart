@@ -55,7 +55,35 @@ void _require(bool ok) {
   if (!ok) throw const FormatException('备份损坏或版本不兼容');
 }
 
+typedef BackupReport = ({
+  int songs,
+  int playlists,
+  int favorites,
+  int audioBytes,
+  int missingSongs,
+  bool canRestore,
+  String manifestDigest,
+});
+
 extension LibraryBackup on Library {
+  /// Check the selected export without extracting media or changing this library.
+  Future<BackupReport> verifyBackup(File input) async {
+    final summary = await _inspectBackup(input);
+    final local = _db.select('SELECT id FROM tracks');
+    return (
+      songs: summary.ids.length,
+      playlists: summary.playlists,
+      favorites: summary.favorites,
+      audioBytes: summary.audioBytes,
+      missingSongs: local.where((r) => !summary.ids.contains(r['id'])).length,
+      canRestore:
+          !_importing &&
+          local.isEmpty &&
+          _db.select('SELECT 1 FROM playlists LIMIT 1').isEmpty,
+      manifestDigest: summary.digest,
+    );
+  }
+
   Future<void> exportBackup(File output) async {
     if (_importing) throw const MusicError('请等待导入完成');
     final rows = <String, List<List<Object?>>>{};
@@ -83,11 +111,15 @@ extension LibraryBackup on Library {
     }
   }
 
-  Future<int> restoreBackup(File input) async {
+  Future<int> restoreBackup(File input, {String? expectedDigest}) async {
     _checkEmpty();
     final stage = await _media.createTemp('restore-');
     try {
-      final rows = await _unpack(input, stage);
+      final rows = (await _readBackup(
+        input,
+        stage: stage,
+        expectedDigest: expectedDigest,
+      )).rows;
       _checkEmpty();
       final moved = <File>[];
       _db.execute('BEGIN IMMEDIATE');
@@ -135,8 +167,10 @@ extension LibraryBackup on Library {
 
 void _validate(_Rows rows) {
   final ids = <String>{};
+  final playlists = <Object?>{};
   for (final entry in _tables.entries) {
     final types = entry.value.types;
+    final keys = <Object?>{};
     for (final row in rows[entry.key]!) {
       _require(row.length == types.length);
       for (var i = 0; i < types.length; i++) {
@@ -148,18 +182,32 @@ void _validate(_Rows rows) {
           _ => v is int && v >= 0,
         });
       }
+      final primaryKey = switch (entry.key) {
+        'playlist_tracks' => (row[0], row[2]),
+        'play_counts' => (row[1], row[2]),
+        'lyrics' || 'track_numbers' => row[1],
+        _ => row.first,
+      };
+      _require(keys.add(primaryKey));
       switch (entry.key) {
         case 'tracks':
           final id = row.first as String;
           _require(
-            ids.add(id) &&
+            _validMediaId(id) &&
+                ids.add(id) &&
                 audioExtensions.contains(id.split('.').last) &&
                 (row[5] == 0 || row[5] == 1),
           );
+        case 'playlists':
+          playlists.add(row.first);
         case 'settings':
           _require(_prefs.contains(row.first));
         case 'playlist_tracks':
-          _require(row[1] == 'local' && ids.contains(row[2]));
+          _require(
+            playlists.contains(row.first) &&
+                row[1] == 'local' &&
+                ids.contains(row[2]),
+          );
         case 'lyrics':
         case 'track_numbers':
           _require(row.first == 'local' && ids.contains(row[1]));
@@ -218,7 +266,46 @@ Future<void> _pack(_Rows rows, Directory media, File output) =>
       }
     });
 
-Future<_Rows> _unpack(File input, Directory stage) => Isolate.run(() async {
+Future<
+  ({
+    Set<String> ids,
+    int favorites,
+    int playlists,
+    int audioBytes,
+    String digest,
+  })
+>
+_inspectBackup(File input) async {
+  final data = await _readBackup(input);
+  final songs = data.rows['tracks']!;
+  return (
+    ids: {for (final song in songs) song.first as String},
+    favorites: songs.where((song) => song[5] == 1).length,
+    playlists: data.rows['playlists']!.length,
+    audioBytes: data.audioBytes,
+    digest: data.digest,
+  );
+}
+
+Stream<List<int>> _audioChunks(
+  RandomAccessFile src,
+  int left,
+  RandomAccessFile? out,
+) async* {
+  while (left > 0) {
+    final bytes = await src.read(left.clamp(1, 262144));
+    _require(bytes.isNotEmpty);
+    if (out != null) await out.writeFrom(bytes);
+    left -= bytes.length;
+    yield bytes;
+  }
+}
+
+Future<({_Rows rows, int audioBytes, String digest})> _readBackup(
+  File input, {
+  Directory? stage,
+  String? expectedDigest,
+}) => Isolate.run(() async {
   final src = await input.open();
   try {
     final header = await src.read(40);
@@ -228,10 +315,13 @@ Future<_Rows> _unpack(File input, Directory stage) => Isolate.run(() async {
     final size = ByteData.sublistView(header).getUint32(4);
     _require(size <= _maxManifest);
     final data = await src.read(size);
+    final digest = sha256.convert(data);
     _require(
-      data.length == size &&
-          listEquals(sha256.convert(data).bytes, header.sublist(8)),
+      data.length == size && listEquals(digest.bytes, header.sublist(8)),
     );
+    if (expectedDigest != null && digest.toString() != expectedDigest) {
+      throw const MusicError('备份文件已更换，请重新校验');
+    }
     final map = jsonDecode(utf8.decode(data)) as Map;
     final sizes = (map['sizes'] as List).cast<int>();
     final rows = <String, List<List<Object?>>>{
@@ -243,28 +333,27 @@ Future<_Rows> _unpack(File input, Directory stage) => Isolate.run(() async {
     };
     _validate(rows);
     _require(sizes.length == rows['tracks']!.length);
-    var remaining = await src.length() - 40 - size;
+    final audioBytes = await src.length() - 40 - size;
+    var remaining = audioBytes;
     for (final (i, row) in rows['tracks']!.indexed) {
       final id = row.first as String;
-      var left = sizes[i];
+      final left = sizes[i];
       _require(left > 0 && left <= remaining);
       remaining -= left;
-      final file = _file(stage, id);
-      final out = await file.open(mode: FileMode.write);
+      final out = stage == null
+          ? null
+          : await _file(stage, id).open(mode: FileMode.write);
       try {
-        while (left > 0) {
-          final bytes = await src.read(left.clamp(1, 262144));
-          _require(bytes.isNotEmpty);
-          await out.writeFrom(bytes);
-          left -= bytes.length;
-        }
+        final hash = await sha256.bind(_audioChunks(src, left, out)).first;
+        _require(id.startsWith('$hash.'));
       } finally {
-        await out.close();
+        await out?.close();
       }
-      _require(id.startsWith('${await sha256.bind(file.openRead()).first}.'));
     }
-    _require(remaining == 0);
-    return rows;
+    _require(remaining == 0 && await src.position() == await src.length());
+    return (rows: rows, audioBytes: audioBytes, digest: digest.toString());
+  } on TypeError {
+    throw const FormatException('备份清单格式不正确');
   } finally {
     await src.close();
   }

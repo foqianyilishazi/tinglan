@@ -51,12 +51,63 @@ void main() {
       await expectLater(dest.restoreBackup(backup), throwsA(isA<MusicError>()));
     },
   );
+  test(
+    'read-only verification checks media and reports missing local tracks',
+    () async {
+      var notifications = 0;
+      source.addListener(() => notifications++);
+      final report = await source.verifyBackup(backup);
+      expect(report.songs, 1);
+      expect(report.audioBytes, audio.length);
+      expect(report.favorites, 1);
+      expect(report.playlists, 1);
+      expect(report.missingSongs, 0);
+      expect(report.canRestore, isFalse);
+      final older = File('${home.path}/older.tinglan');
+      await dest.exportBackup(older);
+      expect((await source.verifyBackup(older)).missingSongs, 1);
+      expect(notifications, 0);
+      expect(source.tracks.single.id, id);
+      expect(Directory('${home.path}/music').listSync(), hasLength(1));
+    },
+  );
+  test(
+    'restore requires the reviewed manifest and checks the bytes again',
+    () async {
+      final report = await dest.verifyBackup(backup);
+      expect(report.canRestore, isTrue);
+      final other = File('${home.path}/other.tinglan');
+      await dest.exportBackup(other);
+      await expectLater(
+        dest.restoreBackup(other, expectedDigest: report.manifestDigest),
+        throwsA(isA<MusicError>()),
+      );
+      expect(dest.tracks, isEmpty);
+      expect(
+        await dest.restoreBackup(backup, expectedDigest: report.manifestDigest),
+        1,
+      );
+    },
+  );
+  test('reject truncated and extended files before restoration', () async {
+    final bytes = backup.readAsBytesSync();
+    for (final data in [
+      bytes.sublist(0, 39),
+      bytes.sublist(0, bytes.length - 1),
+      [...bytes, 1],
+    ]) {
+      backup.writeAsBytesSync(data);
+      await expectLater(dest.verifyBackup(backup), throwsFormatException);
+    }
+    expect(Directory('${target.path}/music').listSync(), isEmpty);
+  });
   test('manifest and audio tampering leave no files', () async {
     final data = backup.readAsBytesSync();
     for (final i in [42, data.length - 1]) {
       data[i] ^= 1;
       backup.writeAsBytesSync(data);
       data[i] ^= 1;
+      await expectLater(dest.verifyBackup(backup), throwsFormatException);
       await expectLater(dest.restoreBackup(backup), throwsFormatException);
       expect(dest.tracks, isEmpty);
       expect(Directory('${target.path}/music').listSync(), isEmpty);

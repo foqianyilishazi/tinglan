@@ -1006,8 +1006,10 @@ class Library extends ChangeNotifier {
   }
 }
 
+final _validMediaId = RegExp(r'^[0-9a-f]{64}\.[a-z0-9]+$').hasMatch;
+
 File _file(Directory dir, String id) {
-  if (!RegExp(r'^[0-9a-f]{64}\.[a-z0-9]+$').hasMatch(id)) {
+  if (!_validMediaId(id)) {
     throw const MusicError('无效的文件标识');
   }
   return File(p.join(dir.path, id));
