@@ -9,13 +9,17 @@ done
 [[ $OPENM_ANDROID_CERT_SHA256 =~ ^[[:xdigit:]]{64}$ ]] || { echo 'Expected trusted certificate SHA-256' >&2; exit 2; }
 version=$(awk '$1=="version:" {print $2}' pubspec.yaml)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$ ]]
-out="build/candidates/OpenM-${version%+*}-android-arm64-release.apk"
-[[ ! -e $out ]] || { echo 'Candidate already exists; archive it first' >&2; exit 2; }
-flutter build apk --release --target-platform android-arm64 --no-pub
+case ${1:-apk} in
+  apk) target=apk; file=build/app/outputs/flutter-apk/app-release.apk; verify=tool/verify-android-release.sh ;;
+  aab) target=appbundle; file=build/app/outputs/bundle/release/app-release.aab; verify=tool/verify-android-bundle.sh ;;
+  *) echo 'Usage: package-android-release.sh [apk|aab]' >&2; exit 2 ;;
+esac
+out="build/candidates/OpenM-${version%+*}-android-arm64-release.${file##*.}"
+[[ ! -e $out && ! -L $out ]] || { echo 'Candidate already exists; archive it first' >&2; exit 2; }
+flutter build "$target" --release --target-platform android-arm64 --no-pub
 unset OPENM_ANDROID_STORE_PASSWORD OPENM_ANDROID_KEY_PASSWORD
-apk=build/app/outputs/flutter-apk/app-release.apk
-bash tool/verify-android-release.sh "$apk"
+bash "$verify" "$file"
 mkdir -p build/candidates
-install -m 600 "$apk" "$out"
-cmp "$apk" "$out"
+install -m 600 "$file" "$out"
+cmp "$file" "$out"
 shasum -a 256 "$out"

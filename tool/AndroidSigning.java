@@ -26,7 +26,7 @@ class AndroidSigning {
         return value;
     }
 
-    static Process configure(Path store, char[] storePass) throws Exception {
+    static Process configure(Path store, char[] storePass, String format) throws Exception {
         KeyStore keys = KeyStore.getInstance(store.toFile(), storePass);
         var aliases = new ArrayList<String>();
         for (String name : Collections.list(keys.aliases())) {
@@ -60,7 +60,7 @@ class AndroidSigning {
                 keyPass = password("此别名使用独立密码，请输入密钥密码（不是密钥库密码）");
                 keys.getKey(alias, keyPass);
             }
-            ProcessBuilder build = new ProcessBuilder("/bin/bash", "tool/package-android-release.sh");
+            ProcessBuilder build = new ProcessBuilder("/bin/bash", "tool/package-android-release.sh", format);
             var env = build.environment();
             env.put(PREFIX + "STORE_FILE", store.toString());
             env.put(PREFIX + "STORE_PASSWORD", new String(storePass));
@@ -75,38 +75,48 @@ class AndroidSigning {
         }
     }
 
-    static int run() throws Exception {
+    static int run(String[] args) throws Exception {
+        String format = args.length == 0 ? "apk" : args[0];
+        if (args.length > 2 || !(format.equals("apk") || format.equals("aab"))) {
+            System.err.println("Usage: java tool/AndroidSigning.java [apk|aab] [keystore]");
+            return 2;
+        }
         Path root = Path.of("").toRealPath();
         if (!Files.isRegularFile(root.resolve("tool/package-android-release.sh"))) return 2;
-        FileDialog picker = new FileDialog((Frame) null, "选择听澜已有的正式密钥库（.jks / .keystore / .p12）", FileDialog.LOAD);
-        picker.setVisible(true);
-        var files = picker.getFiles();
-        picker.dispose();
-        if (files.length != 1) throw new CancellationException();
-        Path store = files[0].toPath().toRealPath();
+        Path store;
+        if (args.length == 2) {
+            store = Path.of(args[1]).toRealPath();
+        } else {
+            FileDialog picker = new FileDialog((Frame) null, "选择听澜已有的正式密钥库（.jks / .keystore / .p12）", FileDialog.LOAD);
+            picker.setVisible(true);
+            var files = picker.getFiles();
+            picker.dispose();
+            if (files.length != 1) throw new CancellationException();
+            store = files[0].toPath().toRealPath();
+        }
         if (!Files.isRegularFile(store) || store.startsWith(root)
                 || store.getFileName().toString().equalsIgnoreCase("debug.keystore")) {
             System.err.println("请选项目目录外的非调试密钥库。");
             return 2;
         }
-        char[] pass = password("请输入所选 Android 密钥库的密码（非电脑登录密码）");
+        char[] pass = password("签名 " + format.toUpperCase(java.util.Locale.ROOT) + " · " + store.getFileName() + "，请输入密钥库密码");
         Process process;
         try {
             if (pass.length == 0) throw new UnrecoverableKeyException();
-            process = configure(store, pass);
+            process = configure(store, pass, format);
         } finally {
             Arrays.fill(pass, '\0');
         }
         System.out.println("已确认签名证书，正在本机打包并验签。");
         int code = process.waitFor();
-        System.out.println(code == 0 ? "正式 APK 打包及证书验证通过。" : "打包或验签失败，未确认正式包。");
+        System.out.println(code == 0 ? format + " 正式打包及证书验证通过。" : "打包或验签失败，未确认正式包。");
         return code;
     }
 
     public static void main(String[] args) {
         int code = 1;
         try {
-            code = run();
+            code = run(args);
         } catch (CancellationException e) {
             System.out.println("已取消，未签名。");
             code = 2;

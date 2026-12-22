@@ -1,29 +1,37 @@
 #!/bin/bash
-# Package the ARM64 Release from docs/delivery.md. Only notarize submits to Apple.
+# Only notarize submits to Apple. Preflight checks local configuration only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fail() { echo "$*" >&2; exit 2; }
 mode=${1:-}
+arch=${2:-arm64}
+[[ $arch == arm64 || $arch == universal ]] || fail 'Expected arm64 or universal'
 case "$mode" in
   local)
     identity=-
     timestamp=--timestamp=none
     label=local-adhoc
     ;;
-  notarize)
+  preflight|notarize)
+    xcrun --find notarytool >/dev/null
+    xcrun --find stapler >/dev/null
     identity=${OPENM_MAC_CERT_SHA1:-}
     [[ $identity =~ ^[[:xdigit:]]{40}$ ]] || fail 'Set OPENM_MAC_CERT_SHA1 to the Developer ID Application identity fingerprint'
     [[ -n ${OPENM_NOTARY_PROFILE:-} ]] || fail 'Set OPENM_NOTARY_PROFILE to the notarytool Keychain profile name'
     security find-identity -v -p codesigning | awk -v id="$identity" 'toupper($2)==toupper(id) && /"Developer ID Application: / { found=1 } END { exit !found }' || fail 'No matching Developer ID Application identity'
+    if [[ $mode == preflight ]]; then
+      echo 'Identity and profile name configured; credentials not tested online.'
+      exit 0
+    fi
     timestamp=--timestamp
     label=notarized
     ;;
-  *) fail 'Usage: bash tool/package-macos-release.sh local|notarize' ;;
+  *) fail 'Usage: bash tool/package-macos-release.sh local|preflight|notarize [arm64|universal]' ;;
 esac
 version=$(awk '$1=="version:" {print $2}' pubspec.yaml)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$ ]] || fail 'Invalid version'
-out="build/candidates/OpenM-${version%+*}-macos-arm64-$label.zip"
-[[ ! -e $out ]] || fail 'Candidate already exists; archive it first'
+out="build/candidates/OpenM-${version%+*}-macos-$arch-$label.zip"
+[[ ! -e $out && ! -L $out ]] || fail 'Candidate already exists; archive it first'
 stage=$(mktemp -d "${PI_SCRATCH_DIR:-${TMPDIR:-/tmp}}/mac.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/听澜.app"
@@ -32,9 +40,7 @@ plist="$app/Contents/Info.plist"
 [[ $(plutil -extract CFBundleIdentifier raw "$plist") == app.openm.openm ]] || fail 'Wrong bundle'
 [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "${version%+*}" && $(plutil -extract CFBundleVersion raw "$plist") == "${version#*+}" ]] || fail 'Stale build'
 frameworks="$app/Contents/Frameworks"
-lipo -verify_arch arm64 "$app/Contents/MacOS/听澜"
-xcrun nm -arch arm64 -gU "$frameworks/openm_core.framework/openm_core" > "$stage/symbols"
-for symbol in openm_call openm_free; do grep -Eq " _$symbol$" "$stage/symbols" || fail "Missing $symbol"; done
+bash tool/verify-macos-arch.sh "$app" "$arch"
 sign=(codesign --force --options runtime "$timestamp" --sign "$identity")
 for framework in "$frameworks"/*.framework; do
   "${sign[@]}" "$framework"
@@ -54,6 +60,7 @@ unzip -tq "$stage/final.zip"
 ditto -x -k "$stage/final.zip" "$stage/check"
 restored="$stage/check/听澜.app"
 codesign --verify --deep --strict "$restored"
+bash tool/verify-macos-arch.sh "$restored" "$arch"
 if [[ $mode == notarize ]]; then
   xcrun stapler validate "$restored"
   spctl --assess --type execute --verbose "$restored"

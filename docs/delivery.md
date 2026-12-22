@@ -1,4 +1,21 @@
-# 听澜 · OpenM 0.1.7+8 本机交付记录
+# 听澜 · OpenM 交付记录
+
+## 0.2.0+11 候选版（未公开发布）
+
+[发布说明与五端安装指南](release-0.2.0.md)。以下命令从项目根目录执行，不会发布 Release。
+
+- Android：`java tool/AndroidSigning.java aab tinglan-release.p12` 使用已有密钥打商店包，换成 `apk` 打直装包。核对独立保存的正式指纹，密码只在本机弹窗输入。`bash tool/verify-android-bundle.sh 文件.aab` 使用 JDK 17+、AGP 8.11.1 的 Gradle 缓存检查 protobuf 清单、ARM64 库及逐项 JAR 签名；与 APK 共用 `OPENM_ANDROID_CERT_SHA256`。
+- macOS：在具有 `aarch64-apple-darwin` 和 `x86_64-apple-darwin` 的 Rust 工具链环境执行 `bash tool/build-macos-universal.sh`，再执行 `bash tool/package-macos-release.sh local universal`。每个 Mach-O 都要有两种架构，Rust 两个导出也要逐架构通过。`bash tool/package-macos-release.sh preflight` 仅检查工具、Developer ID 身份和公证档案名，不联网验证凭据。正式配置见下文；仅获准提交时才用 `notarize universal`。
+- 打包脚本输出到 `build/candidates/`。将核验过的候选文件按原名放入版本子目录，不覆盖旧包；从该目录对下面八份文件生成 `SHA256SUMS`（文件名不带目录）。保留独立可信的校验记录，不能靠重算清单消除不匹配。
+- 在 macOS 安装 Xcode、Android SDK Build Tools 36、Python 3、支持 zstd 的 tar 和已认证的 `gh`。从可信记录设置 `OPENM_ANDROID_CERT_SHA256`，保留 `build/deliverables/` 中原始 v0.1.7 调试 APK，然后执行：
+
+```sh
+python3 tool/verify-candidates.py 50998287285 6b02769a2836710062f5a7633c7efac592fdd4a9
+```
+
+校验范围：迁移 APK、正式 APK/AAB、发行 IPA、ARM64 和通用 ad hoc ZIP、Windows EXE、Ubuntu DEB。脚本读取 GitHub 运行记录，检查两端四阶段日志和归档摘要，可加 `--cache 目录` 复用按 artifact ID 命名的 ZIP。归档或日志过期时需重新构建并更新运行号及可信提交，不能跳过校验。当前候选包分批构建，不能替代最终同一提交的发行验收。
+
+## 历史记录：0.1.7+8 本机调试包
 
 2026-12-18 · 调试构建 · 应用 ID：`app.openm.openm`
 

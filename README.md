@@ -2,9 +2,9 @@
 
 <img src="assets/brand/tinglan.png" width="88" alt="听澜的浪花音符图标">
 
-听澜 0.1.7 是 Flutter + Rust 个人音乐播放器。**首次选择音乐服务，下次默认打开上次的服务**，不会自动播放。可直连已有服务，也能离线使用本地曲库，无需注册听澜账号。
+听澜是使用 Flutter + Rust 开发的个人音乐播放器。**首次选择音乐服务，下次默认打开上次的服务**，不会自动播放。可直连已有服务，也能离线使用本地曲库，无需注册听澜账号。
 
-已有本机调试包？见[安装、校验和交付记录](docs/delivery.md)。Android ARM64 可直接安装 APK；iOS 真机包未签名，Apple Silicon 上可以使用单独的模拟器包。
+当前源码 **0.2.0+11**，尚未公开发布。查看[新版变化、安装和调试版换签指南](docs/release-0.2.0.md)或[构建与交付记录](docs/delivery.md)。已公开的 [v0.1.7](https://github.com/foqianyilishazi/tinglan/releases/tag/v0.1.7) 是调试版，不能直接用新版正式签名 APK 覆盖。
 
 [在线续播](docs/tinglan-resume.png) · [手机首页](docs/tinglan-resume-phone.png) · [桌面播放页](docs/tinglan-player-desktop.png) · [手机播放页](docs/tinglan-player-phone.png) · [桌面播放栏](docs/mode-desktop.png) · [Meting 搜索](docs/tinglan-search.png) · [本地导入](docs/tinglan-empty.png)（Flutter 渲染，示例数据）
 
