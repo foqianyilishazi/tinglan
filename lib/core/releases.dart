@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
-const appVersion = '0.1.9';
+const appVersion = '0.2.0';
 const _repo = 'foqianyilishazi/tinglan';
 
 Future<Uri?> checkRelease(http.Client client) async {
