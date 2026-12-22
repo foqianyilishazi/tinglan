@@ -1092,6 +1092,44 @@ void main() {
     expect(player.error, isNull);
   });
 
+  testWidgets('反复断流重试保留重复项断点，退避期间手动暂停不会抢播', (tester) async {
+    initPlayer();
+    const queue = [remote, local, remote];
+    await player.start(queue, 2);
+    for (var i = 0; i < 100; i++) {
+      final point = Duration(seconds: 1 + i % 55);
+      audio.tick(point);
+      await tester.pump();
+      audio.emit(ProcessingState.idle, errorCode: 1);
+      await tester.pump();
+      expect(player.position, point);
+      expect(player.playing, isFalse);
+      var attempts = 0;
+      resolve = (track) async {
+        if (++attempts == 1) throw TimeoutException('offline');
+        return source(track);
+      };
+      final retry = handler.play();
+      await tester.pump();
+      final pause = i.isEven;
+      if (pause) await handler.pause();
+      await tester.pump(const Duration(seconds: 1));
+      await retry;
+      if (pause) {
+        expect(player.playing, isFalse);
+        expect(attempts, 1);
+        await handler.play();
+      }
+      expect(attempts, 2);
+      expect(player.index, 2);
+      expect(audio.initialPositions.last, point);
+      expect(player.playing, isTrue);
+      expect(player.error, isNull);
+    }
+    expect(player.tracks, queue);
+    await player.stop();
+  });
+
   test('重试同曲保留播完暂停，不自动播放下一首', () async {
     await player.start(songs, 0);
     handler.setSleepTimer(afterTrack: true);
