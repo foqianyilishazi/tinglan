@@ -94,6 +94,7 @@ xcodebuild -workspace macos/Runner.xcworkspace -scheme Runner -configuration Rel
 ## 正式分发前检查（不属于上述调试包）
 
 - 新版本须更新 `pubspec.yaml` 的版本与构建号，不覆盖已发布标签。使用干净工作区、通用配置和同一提交完成全量测试与打包。
+- macOS 本机签名向导（JDK 17+）：从项目根目录执行 `java tool/AndroidSigning.java`，选择项目外已有的正式密钥库，在本机隐藏输入密码。核对证书与可信记录一致后确认；若密钥密码不同，按提示单独输入。向导只为本次打包传入下面五个变量，不写入 shell 配置，不上传 APK。不确定证书时取消。
 - Android ARM64：未注入凭据时 Release 不再使用调试签名。由发布负责人在受保护的构建环境注入 `OPENM_ANDROID_STORE_FILE`（仓库外的密钥库绝对路径）、`OPENM_ANDROID_STORE_PASSWORD`、`OPENM_ANDROID_KEY_ALIAS`、`OPENM_ANDROID_KEY_PASSWORD`。不要把密钥或密码写入源码、日志或命令行。用可信记录中的正式签名证书 SHA-256（64 位十六进制，不含冒号）设置 `OPENM_ANDROID_CERT_SHA256`，不要从待验 APK 反向指定。
 
 ```sh
