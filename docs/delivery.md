@@ -11,6 +11,12 @@
 | 3 · 播放体验 | 随心听、桌面音量及快捷键、宽屏侧栏与可拖进度、封面缓存与取色、源文件信息、睡眠定时、队列定位和拖动、沉浸歌词与应用内悬浮播放器 | 系统级独立迷你窗和更多来源的音质信息 |
 | 4 · 分发 | 三端调试构建、macOS DMG、归档及校验脚本、本地备份与手动更新检查 | 正式签名与公证、TestFlight、Android 发布版、Windows/Linux 整包、真机迁移 |
 
+### 0.1.8+9 本地候选包（未发布）
+
+- iOS：主应用与 ListeningWidget 已导出 App Store Connect 分发签名 IPA，未上传。执行 `bash tool/verify-ios-release.sh <ipa>` 检查签名、描述文件、团队一致性、应用标识、版本、调试权限与 Rust 框架。此包不是可直接侧载的开发包；TestFlight、真机验收和 CarPlay 授权独立进行。
+- Android：ARM64 迁移调试包已核对应用 ID、签名证书与 v0.1.7 发布附件一致，构建号由 8 增至 9。它不是正式签名包，未做真机覆盖安装验证。
+- 仅手动触发 GitHub Actions 的 `Desktop candidates`，从 main 构建桌面候选包，下载时核对提交和摘要；不会发布 Release 或上传移动端包。
+
 ### 调试版换签前的迁移
 
 1. 已发布的 v0.1.7 没有导出入口。先核对旧包签名，用**相同签名和应用 ID** 的含备份功能的过渡版升级；若做不到，保留原安装和原始音频，不要先卸载。正式交付前递增版本和构建号，不替换旧标签。
@@ -154,4 +160,4 @@ bash tool/verify-android-release.sh build/app/outputs/flutter-apk/app-release.ap
 13. 用同一服务的两个测试账号分别搜索、播放。切回原账号后确认搜索词和播放历史不混用；重启应显示进度且不出声。点「继续播放」并检查当前曲目、模式、后续切歌。用 Navidrome 或 Subsonic 验证「最近添加」与网页端一致。
 14. Mac 播放时验证空格暂停、⌘ 加方向键切歌和调音量、⌘ + Shift + M 恢复静音前音量。输入带空格的歌名时应能正常输入，不影响音乐。
 
-个人服务器和设备实测、iOS 真机签名及正式发行尚未完成。CarPlay 尚未获得 entitlement，HiCar 资格尚未确认；不能将两者标记为可用。Windows 和 Linux 仅完成 x64 Rust 类型检查，没有交付整包。
+个人服务器和设备实测、TestFlight 及正式发行尚未完成。CarPlay 尚未获得 entitlement，HiCar 资格尚未确认；不能将两者标记为可用。桌面安装包需分别记录原生构建、启动和设备验收结果。

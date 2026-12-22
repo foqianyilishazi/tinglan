@@ -807,6 +807,33 @@ void main() {
     expect(resolved, [local, remote, remote]);
   });
 
+  test('连续 2000 次切歌与周期中断不重复跳歌或丢失队列', () async {
+    await player.start(songs, 0);
+    await player.cycleRepeat();
+    for (var i = 1; i <= 2000; i++) {
+      audio.emit(ProcessingState.completed);
+      audio.emit(ProcessingState.completed);
+      await flush();
+      if (i % 50 == 0) {
+        await handler.onInterruption(
+          AudioInterruptionEvent(true, AudioInterruptionType.pause),
+        );
+        expect(player.playing, isFalse);
+        await handler.onInterruption(
+          AudioInterruptionEvent(false, AudioInterruptionType.pause),
+        );
+      }
+      expect(player.current, songs[i % songs.length]);
+      expect(player.playing, isTrue);
+      expect(player.error, isNull);
+    }
+    expect(player.tracks, songs);
+    expect(resolved, hasLength(2001));
+    await player.stop();
+    await flush();
+    expect(player.current, isNull);
+  });
+
   test('列表循环首尾衔接，单曲循环只影响自动切歌', () async {
     await player.start(songs, 0);
     await player.cycleRepeat();
