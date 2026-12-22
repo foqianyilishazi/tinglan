@@ -18,6 +18,10 @@ migrate_working_dir/
 .env.*
 !.env.example
 *.p8
+*.jks
+*.keystore
+*.pkcs12
+*.bks
 *.p12
 *.pfx
 *.mobileprovision
