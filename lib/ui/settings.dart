@@ -6,12 +6,15 @@ import '../core/downloads.dart';
 import '../core/gateway.dart';
 import '../core/l10n.dart';
 import '../core/library.dart';
+import '../core/releases.dart';
 import '../core/service.dart';
 import '../core/track.dart';
 import 'appearance_settings.dart';
+import 'backup_tile.dart';
 import 'desktop_controls.dart';
 import 'style.dart';
 import 'tracks.dart';
+import 'update_tile.dart';
 
 Future<void> editGateway(BuildContext context, Library library) async {
   final l10n = context.l10n;
@@ -411,6 +414,8 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
             ),
+            BackupTile(library),
+            const UpdateTile(),
             const Divider(),
             if (isDesktopPlayer(context))
               ListTile(
@@ -430,7 +435,7 @@ class SettingsPage extends StatelessWidget {
               onTap: () => showAboutDialog(
                 context: context,
                 applicationName: l10n.appName,
-                applicationVersion: '0.1.7',
+                applicationVersion: appVersion,
                 applicationIcon: const BrandMark(size: 48),
                 applicationLegalese: l10n.aboutLegalese,
               ),

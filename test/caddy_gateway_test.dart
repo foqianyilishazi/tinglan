@@ -331,6 +331,34 @@ void main() {
         client: caddy.client,
         cachedPath: library.cachedPath,
       );
+      final aggregate = Gateway(
+        () => caddy.endpoint.toString(),
+        client: caddy.client,
+        aggregateMeting: true,
+      );
+      addTearDown(aggregate.close);
+      requests.clear();
+      final songs = await aggregate.search(MusicSource.kugou, '晨光 & 1');
+      expect(songs.map((song) => song.source), MusicSource.metingSources);
+      expect(
+        requests,
+        unorderedEquals([
+          for (final source in MusicSource.metingSources)
+            '${source.name}:search:晨光 & 1',
+        ]),
+      );
+      requests.clear();
+      final selected = songs.firstWhere(
+        (song) => song.source == MusicSource.tencent,
+      );
+      expect((await aggregate.resolve(selected)).uri.path, '/media/sample.wav');
+      expect(await aggregate.lyrics(selected), '[00:01]晨光');
+      expect(await aggregate.artwork(selected), [1, 2, 3]);
+      expect(requests, [
+        'tencent:url:42',
+        metingV3 ? 'tencent:lrc:l' : 'tencent:lyrics:l',
+        'tencent:pic:p',
+      ]);
       for (final source in MusicSource.metingSources) {
         requests.clear();
         final song = (await client.search(source, '晨光 & 1')).single;

@@ -34,7 +34,6 @@ class _ConnectionFormState extends State<ConnectionForm> {
   final _secret = TextEditingController();
   final _otp = TextEditingController();
   final _feedback = GlobalKey();
-  MusicSource _source = MusicSource.kugou;
   bool _compatible = false;
   ServiceProfile? _saved;
   bool _remember = false;
@@ -63,7 +62,7 @@ class _ConnectionFormState extends State<ConnectionForm> {
     ServiceKind.meting =>
       _compatible
           ? '后台已接入网易云、QQ 音乐、汽水音乐和酷狗音乐，搜索时显示每首歌的来源。请填写完整的接口地址。'
-          : '用${_source.label}试搜「音乐」。公开接口可不填 API Token。请勿填写管理密钥。',
+          : '搜索结果会显示每首歌的音源。公开接口可不填 API Token。请勿填写管理密钥。',
     ServiceKind.audioStation =>
       '填写群晖 DSM 的 HTTPS 地址和有 Audio Station 权限的账号。启用两步验证时请填写动态验证码。',
     ServiceKind.plex =>
@@ -82,7 +81,6 @@ class _ConnectionFormState extends State<ConnectionForm> {
         widget.services.library.profileFor(widget.kind);
     _address.text = saved?.address ?? (_meting ? _defaultMeting : '');
     if (saved != null && _meting) {
-      _source = saved.source;
       _compatible = saved.compatible;
     }
     // A protocol tile is not permission to unlock the most recent account.
@@ -128,7 +126,6 @@ class _ConnectionFormState extends State<ConnectionForm> {
   void _clearForm() {
     _address.clear();
     _compatible = false;
-    _source = MusicSource.kugou;
     _reset(clearSecret: true);
   }
 
@@ -220,7 +217,6 @@ class _ConnectionFormState extends State<ConnectionForm> {
       final profile = ServiceProfile(
         widget.kind,
         _address.text,
-        source: _source,
         compatible: _compatible,
       );
       final result =
@@ -476,7 +472,7 @@ class _ConnectionFormState extends State<ConnectionForm> {
           color: contrast ? colors.onSurface : colors.outlineVariant,
         ),
       ),
-      // TextField and DropdownButtonFormField apply ThemeData defaults before
+      // Text fields apply ThemeData defaults before
       // InputDecorator sees them. Keep the outline on the group, not each row.
       child: Theme(
         data: Theme.of(context).copyWith(
@@ -533,28 +529,6 @@ class _ConnectionFormState extends State<ConnectionForm> {
               ),
             ),
             const Divider(indent: 52, endIndent: 16),
-            if (_meting && !_compatible) ...[
-              DropdownButtonFormField<MusicSource>(
-                initialValue: _source,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: '默认音源',
-                  prefixIcon: Icon(Icons.graphic_eq_rounded),
-                ),
-                items: [
-                  for (final source in MusicSource.metingSources)
-                    DropdownMenuItem(value: source, child: Text(source.label)),
-                ],
-                onChanged: _busy
-                    ? null
-                    : (source) {
-                        if (source == null) return;
-                        _source = source;
-                        _reset();
-                      },
-              ),
-              const Divider(indent: 52, endIndent: 16),
-            ],
             if (_meting) ...[
               CheckboxListTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),

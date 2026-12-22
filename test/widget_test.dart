@@ -114,7 +114,7 @@ class _Vault extends ServerLogins {
 }
 
 class _Gateway extends Gateway {
-  _Gateway(super.address);
+  _Gateway(super.address, {super.aggregateMeting});
   final requests = <Completer<List<Track>>>[];
   bool captureLyrics = false;
   final lyricRequests = <String, Completer<String?>>{};
@@ -264,7 +264,7 @@ void main() {
     expect(second.coverRequests, 1);
   });
 
-  testWidgets('Meting 登录后直达默认音源，切换平台和本地不会自动请求', (tester) async {
+  testWidgets('Meting 登录后直达聚合搜索，切换本地不会自动请求', (tester) async {
     var requests = 0;
     final services = ClientConnections(
       library,
@@ -286,7 +286,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('输入关键词，在酷狗音乐搜索。'), findsOneWidget);
+    expect(find.text('输入关键词，在四大音源搜索。'), findsOneWidget);
     final field = find.byType(TextField);
     expect(tester.widget<TextField>(field).focusNode!.hasFocus, isFalse);
     await tap(tester, find.text('晚风'));
@@ -294,13 +294,44 @@ void main() {
     expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
     expect(requests, 1);
     await tap(tester, find.byTooltip('清空搜索'));
-    await tap(tester, find.text('QQ 音乐'));
-    expect(find.text('输入关键词，在QQ 音乐搜索。'), findsOneWidget);
+    expect(find.text('QQ 音乐'), findsNothing);
     await tap(tester, find.text('本地'));
     expect(find.textContaining('音乐库还是空的'), findsOneWidget);
     expect(requests, 1);
     await tap(tester, find.byTooltip('切换音乐服务'));
     expect(find.text('选择音乐来源'), findsOneWidget);
+  });
+
+  testWidgets('旧档案进入聚合搜索后逐首展示实际来源', (tester) async {
+    final profile = ServiceProfile(
+      ServiceKind.meting,
+      'https://music.example',
+      source: MusicSource.tencent,
+    );
+    final client = _Gateway(() => profile.address, aggregateMeting: true);
+    addTearDown(client.close);
+    await tester.pumpWidget(
+      OpenM(
+        home: Shell(
+          library: library,
+          gateway: client,
+          player: player,
+          service: profile,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('四大音源'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '晨光');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    client.requests.single.complete(const [
+      Track(id: '42', title: '晨光', artist: '歌手甲', source: MusicSource.netease),
+      Track(id: '42', title: '晨光', artist: '歌手乙', source: MusicSource.tencent),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('网易云 · 歌手甲'), findsOneWidget);
+    expect(find.text('QQ 音乐 · 歌手乙'), findsOneWidget);
   });
 
   testWidgets('Meting 桌面缩至小屏并放大文字时，当前音源仍完整可见，不重新搜索', (tester) async {
@@ -590,12 +621,7 @@ void main() {
       await tap(tester, find.text(kind.label));
       final rows = find.byType(InputDecorator);
       final fields = find.byType(TextField);
-      expect(
-        rows,
-        findsNWidgets(
-          fields.evaluate().length + (kind == ServiceKind.meting ? 1 : 0),
-        ),
-      );
+      expect(rows, findsNWidgets(fields.evaluate().length));
 
       void checkLabels() {
         for (final element in rows.evaluate()) {
@@ -671,7 +697,7 @@ void main() {
       handler: (request) async {
         count++;
         expect(request.url.path, '/api');
-        expect(request.url.queryParameters['server'], 'kugou');
+        expect(request.url.queryParameters.containsKey('server'), isFalse);
         expect(
           request.headers['authorization'],
           count == 1 ? null : 'Bearer dummy',
@@ -680,6 +706,8 @@ void main() {
       },
     );
     await tap(tester, find.text('Meting'));
+    expect(find.text('默认音源'), findsNothing);
+    expect(find.byType(DropdownButtonFormField<MusicSource>), findsNothing);
     final fields = find.byType(TextField);
     await tester.enterText(fields.first, 'https://music.example');
     await tap(tester, find.text('测试连接'));
@@ -2042,11 +2070,11 @@ void main() {
     }
   });
 
-  test('Meting 试连使用选定音源，成功后才允许进入并保存', () async {
+  test('Meting 试连忽略旧档案音源，成功后才允许进入并保存', () async {
     final services = ClientConnections(
       library,
       client: () => MockClient((request) async {
-        expect(request.url.queryParameters['server'], 'tencent');
+        expect(request.url.queryParameters.containsKey('server'), isFalse);
         expect(request.url.queryParameters['type'], 'search');
         return http.Response('[]', 200);
       }),

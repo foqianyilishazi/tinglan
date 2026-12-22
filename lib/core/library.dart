@@ -21,6 +21,7 @@ import 'server_index.dart';
 import 'track.dart';
 
 part 'private_collection.dart';
+part 'library_backup.dart';
 
 const audioExtensions = [
   'mp3',
@@ -451,6 +452,8 @@ class Library extends ChangeNotifier {
       _db.execute("DELETE FROM settings WHERE name='gateway'");
     }
   }
+
+  void _backupRestored() => notifyListeners();
 
   void _reload() {
     _favorites.clear();

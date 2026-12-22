@@ -143,6 +143,55 @@ String _signature(String assertion, Uri uri) {
 
 void main() {
   test(
+    'aggregate search signs each source and interleaves distinct IDs despite a failure',
+    () async {
+      final sources = <String>{};
+      final fixture = await _start((request) async {
+        final source = request.uri.queryParameters['server']!;
+        sources.add(source);
+        expect(request.headers.value('X-OpenMusic-Signature'), isNotEmpty);
+        expect(request.uri.queryParameters['id'], 'A & B');
+        if (source == 'kugou') return _json(request, {}, status: 503);
+        await _json(request, [
+          {'id': 42, 'title': 'song', 'source': 'spoofed'},
+          {'id': '42', 'title': 'duplicate'},
+          if (source == 'netease') {'id': 43, 'title': 'next'},
+        ]);
+      }, metingV3: true);
+      final result = await fixture.request(query: 'type=search&id=A%20%26%20B');
+      expect(result.status, 200);
+      expect(sources, {'netease', 'tencent', 'qishui', 'kugou'});
+      expect((result.data as List).map((row) => row['source']), [
+        'netease',
+        'tencent',
+        'qishui',
+        'netease',
+      ]);
+    },
+  );
+
+  test(
+    'only searches may omit server; denied searches never look empty',
+    () async {
+      var count = 0;
+      final fixture = await _start((request) async {
+        count++;
+        await _json(request, {}, status: 401);
+      });
+      for (final query in [
+        'type=url&id=42',
+        'type=search&id=42&other=x',
+        'type=search&type=search&id=42',
+      ]) {
+        expect((await fixture.request(query: query)).status, 400);
+      }
+      expect(count, 0);
+      expect((await fixture.request(query: 'type=search&id=42')).status, 401);
+      expect(count, 4);
+    },
+  );
+
+  test(
     'configuration rejects missing secrets and unsafe upstream endpoints',
     () {
       OpenMGateway create({

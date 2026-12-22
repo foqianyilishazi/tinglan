@@ -39,13 +39,15 @@ class _SearchPageState extends State<SearchPage> {
   final _focus = FocusNode();
   PrivateCollection get _collection =>
       widget.library.collection(widget.gateway, widget.service);
-  late MusicSource _source = _collection.hasIndex
+  MusicSource get _initialSource => _collection.hasIndex
       ? MusicSource.local
+      : _aggregate && widget.initialSource != MusicSource.local
+      ? MusicSource
+            .kugou // Stable history key, never sent in aggregate requests.
       : widget.initialSource;
+  late MusicSource _source = _initialSource;
   int _limit = 100;
-  bool get _aggregate =>
-      widget.service?.kind == ServiceKind.meting &&
-      widget.service?.compatible == true;
+  bool get _aggregate => widget.gateway.aggregateMeting;
 
   @override
   void didUpdateWidget(SearchPage oldWidget) {
@@ -54,7 +56,7 @@ class _SearchPageState extends State<SearchPage> {
         oldWidget.service?.key != widget.service?.key ||
         oldWidget.library != widget.library) {
       _input.clear();
-      _source = _collection.hasIndex ? MusicSource.local : widget.initialSource;
+      _source = _initialSource;
       _reset();
     }
   }

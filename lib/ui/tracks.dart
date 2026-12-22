@@ -109,10 +109,9 @@ class SongRow extends StatelessWidget {
               // A queue sheet or sidebar can be narrow on a desktop display.
               final wide = box.maxWidth >= 340 + scale.scale(15) * 18;
               final subtitle = [
-                if (song.artist.isNotEmpty) song.artist,
-                if (song.source != MusicSource.local &&
-                    MusicSource.metingSources.contains(song.source))
+                if (MusicSource.metingSources.contains(song.source))
                   song.source.label,
+                if (song.artist.isNotEmpty) song.artist,
                 if (!wide && song.album.isNotEmpty) song.album,
               ].join(' · ');
               return Padding(

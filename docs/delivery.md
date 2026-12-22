@@ -9,7 +9,21 @@
 | 1 · 连续播放 | 点歌跨页接播、队列编辑、提前解析、网络重试、在线及离线重复项与随机次序续播 | 真机锁屏、长时间弱网与系统中断 |
 | 2 · 音乐库 | 多服务档案、上次服务恢复、可选记住登录、本机专辑/艺术家、按账号最近播放、搜索历史和歌单内筛选；Navidrome 与 Subsonic 收藏、歌单写入、目录详情和可选曲库索引 | 系统凭据真机读写、不同服务器版本兼容性、大曲库性能 |
 | 3 · 播放体验 | 随心听、桌面音量及快捷键、宽屏侧栏与可拖进度、封面缓存与取色、源文件信息、睡眠定时、队列定位和拖动、沉浸歌词与应用内悬浮播放器 | 系统级独立迷你窗和更多来源的音质信息 |
-| 4 · 分发 | 三端调试构建、macOS DMG、归档及校验脚本 | 正式签名与公证、TestFlight、Android 发布版、Windows/Linux 整包、更新与备份 |
+| 4 · 分发 | 三端调试构建、macOS DMG、归档及校验脚本、本地备份与手动更新检查 | 正式签名与公证、TestFlight、Android 发布版、Windows/Linux 整包、真机迁移 |
+
+### 调试版换签前的迁移
+
+1. 已发布的 v0.1.7 没有导出入口。先核对旧包签名，用**相同签名和应用 ID** 的含备份功能的过渡版升级；若做不到，保留原安装和原始音频，不要先卸载。正式交付前递增版本和构建号，不替换旧标签。
+2. 暂停导入，确认有足够空间容纳临时文件和导出文件。设置 → 备份与恢复 → 导出备份，将 `.tinglan` 保存到应用目录之外。文件未加密，清单上限 32 MiB，音频流式写入；SHA-256 只检查损坏，不证明来源。
+3. 在另一空白安装选择自己的备份恢复，重启后核对本地音频、收藏、歌单顺序、本地歌词、播放记录和偏好并抽样播放。未验证前不要删除原安装。已有本地歌曲或歌单会拒绝恢复；对应偏好会被替换。
+4. 不含在线条目、下载缓存、封面、队列、服务连接和登录凭据。切换正式包后重新登录、重新下载。设置 → 检查更新仅访问 GitHub Latest，按稳定版三段数字比较，提供官方发布页链接，不自动安装。
+
+### 桌面候选安装包（需原生构建验收）
+
+- Ubuntu 24.04 amd64：准备 Flutter Linux、Rust、libmpv-dev、dpkg 后执行 `bash tool/package-linux.sh`。生成 deb 并检查控制信息和文件清单。
+- Windows x64：准备 Flutter Windows、MSVC、Rust MSVC、Inno Setup 6.3+，先 `flutter build windows --release`，再 `ISCC.exe tool\tinglan.iss`。目标机需有 VC++ x64 运行库。
+- 产物在 `build/installers/`。需在干净机器安装、启动、导入、播放、升级、卸载验证，检查原生库、数据保留和签名。脚本本身不是已验收的安装包。
+- 曲库基线：`flutter test --no-pub --dart-define=OPENM_LARGE_LIBRARY=true test/large_library_test.dart -r expanded`。使用一万条 SQLite 记录和空文件，不测解码、续航或持续播放。
 
 新版 Flutter 渲染预览（模拟数据）：[桌面续播](tinglan-resume.png) · [手机续播](tinglan-resume-phone.png) · [桌面播放页](tinglan-player-desktop.png) · [手机播放页](tinglan-player-phone.png) · [桌面播放栏](mode-desktop.png) · [深色手机](navidrome-mini.png) · [Meting](tinglan-search.png) · [本地导入](tinglan-empty.png)。
 
@@ -42,6 +56,21 @@ adb install -r build/deliverables/OpenM-0.1.7-android-arm64-debug.apk
 
 升级要求设备上的旧包与当前包签名一致。如果提示签名冲突，不要直接卸载，卸载会清除应用私有曲库、缓存和歌单。正式发布前需要单独配置发布签名，不能使用调试密钥。
 
+## Apple 芯片 Release 编译自检（不签名、不发布）
+
+只安装了 `aarch64-apple-darwin` 的 Mac 不应直接构建通用双架构包。先更新 Release 配置，再对本次 Xcode 构建限定 ARM64，不改变项目默认架构：
+
+```sh
+flutter build ios --release --no-pub --no-codesign
+flutter build macos --release --no-pub --config-only
+xcodebuild -workspace macos/Runner.xcworkspace -scheme Runner -configuration Release \
+  -destination 'generic/platform=macOS' ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+  BUILD_DIR="$PWD/build/macos/Build/Products" -quiet build
+```
+
+这会更新 `build/ios/iphoneos/Runner.app`。重新打调试包请运行完整的 `build-client.sh`，不要直接复用 Release 输出。
+
 ## 重建调试包
 
 在 Apple Silicon Mac 准备好 [Flutter、Rust 目标和平台依赖](../README.md#平台构建)，先运行 `flutter pub get`，再在项目根目录运行 `bash tool/build-client.sh`。默认从 `lib/main.dart` 构建通用客户端。在本机可用环境变量 `OPENM_DEFAULT_METING_URL` 指定不含凭据的 HTTPS 地址，不要把个人地址写入脚本。
@@ -52,7 +81,21 @@ adb install -r build/deliverables/OpenM-0.1.7-android-arm64-debug.apk
 
 安装后冷启动先显示[漂流开场](tinglan-drift.mp4)，轻触可跳过。首次显示「选择音乐来源」，后续默认打开上次成功进入的服务。从 0.1.3 或更早版本升级，在线服务需手动进入一次。保留 Meting、Subsonic、Navidrome 和本地音乐，支持 **Jellyfin、Emby、Audio Station、Plex、WebDAV** 五个客户端直连入口。无需部署 OpenM 服务。选择对应服务，填写最终 HTTPS 地址和访问凭据，点「测试连接 → 进入」，或直接点「连接」。详见[各服务填写说明](../README.md#选择音乐来源)。
 
-Meting 直连保留用户选择的单一音源和 Bearer Token 方式，不生成 OpenMusic 签名。勾选「使用 OpenM JSON 接口」时，连接页移除默认音源控件；后台负责四大音源聚合搜索，结果按每首歌的 `source`/`server` 显示实际音源，播放、歌词和封面仍按该来源请求。本轮未更改服务器设置。请勿将个人配置版当作通用版分发。
+当前源码（不代表已发布的 v0.1.7 附件）：Meting 直连和 OpenM JSON 均不再选择默认音源。自建服务先升级网关，再更新客户端；直连第三方服务须支持不带 `server` 的搜索。结果逐首显示来源，播放、歌词和封面仍按该来源请求。请勿将个人配置版当作通用版分发。
+
+## 正式分发前检查（不属于上述调试包）
+
+- 新版本须更新 `pubspec.yaml` 的版本与构建号，不覆盖已发布标签。使用干净工作区、通用配置和同一提交完成全量测试与打包。
+- Android ARM64：未注入凭据时 Release 不再使用调试签名。由发布负责人在受保护的构建环境注入 `OPENM_ANDROID_STORE_FILE`（仓库外的密钥库绝对路径）、`OPENM_ANDROID_STORE_PASSWORD`、`OPENM_ANDROID_KEY_ALIAS`、`OPENM_ANDROID_KEY_PASSWORD`。不要把密钥或密码写入源码、日志或命令行。用可信记录中的正式签名证书 SHA-256（64 位十六进制，不含冒号）设置 `OPENM_ANDROID_CERT_SHA256`，不要从待验 APK 反向指定。
+
+```sh
+flutter build apk --release --target-platform android-arm64
+bash tool/verify-android-release.sh build/app/outputs/flutter-apk/app-release.apk
+```
+
+- 校验脚本检查应用 ID、版本、禁用调试、压缩完整性、ZIP 对齐、ARM64 核心库、签名和证书指纹。仅在通过后记录 APK 摘要。正式密钥与调试密钥不同，不能直接覆盖调试安装；先验证迁移和备份，再安排切换。
+- iOS 要完成签名、真机安装和 TestFlight 验收；macOS 要完成 Developer ID 签名、公证及新机器安装验证。Windows/Linux 需分别构建和验证整包后再列为正式支持。
+- 真机验收：升级保留曲库与登录、四源搜索到播放及歌词封面、锁屏和来电恢复、断网后缓存续播、切换账号不串数据。记录系统版本、服务版本、构建号与复现结果。未获授权的车载功能不列入发布承诺。
 
 ## 听澜界面与曲库更新
 

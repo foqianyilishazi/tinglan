@@ -70,13 +70,16 @@ final class MetingClient {
     _pending.clear();
   }
 
-  Future<List<Track>> search(MusicSource source, String keyword) async {
+  Future<List<Track>> search(MusicSource? source, String keyword) async {
     if (keyword.trim().isEmpty) return [];
     final data = await _request(source, 'search', keyword.trim());
     if (data is! List) throw _formatError;
     return data
         .map(
-          (row) => Track.fromMap(row as Map<String, Object?>, source: source),
+          (row) => Track.fromMap(
+            row as Map<String, Object?>,
+            source: source ?? sourceFromName(row['source']),
+          ),
         )
         .toList(growable: false);
   }
@@ -135,9 +138,11 @@ final class MetingClient {
     return raw.trim().isEmpty ? null : raw;
   }
 
-  Future<Object?> _request(MusicSource source, String type, String id) async {
+  Future<Object?> _request(MusicSource? source, String type, String id) async {
     if (_closed) throw const MusicError('音乐服务已断开');
-    if (!MusicSource.metingSources.contains(source) ||
+    if ((source == null
+            ? type != 'search'
+            : !MusicSource.metingSources.contains(source)) ||
         id.isEmpty ||
         utf8.encode(id).length > 512 ||
         id.contains(RegExp(r'[\x00-\x1f\x7f-\x9f]'))) {
@@ -146,7 +151,11 @@ final class MetingClient {
     final request = http.Request(
       'GET',
       endpoint.replace(
-        queryParameters: {'server': source.name, 'type': type, 'id': id},
+        queryParameters: {
+          if (source != null) 'server': source.name,
+          'type': type,
+          'id': id,
+        },
       ),
     )..followRedirects = false;
     if (_token.isNotEmpty) request.headers['Authorization'] = 'Bearer $_token';
@@ -192,7 +201,7 @@ final class MetingClient {
 Future<Object?> _fetch(
   http.Client client,
   http.Request request,
-  MusicSource source,
+  MusicSource? source,
   String type,
 ) async {
   final response = await client.send(request);
@@ -261,6 +270,7 @@ Future<Object?> _fetch(
   }
   final data = _unpack(text);
   if (type != 'url' || data is! Map) return data;
+  if (source == null) throw _formatError;
   _normalizeDuration(data, source, search: false);
   return nativeRequest({'op': 'url', 'server': source.name, 'data': data});
 }
@@ -290,21 +300,32 @@ Object? _unpack(String text) {
   return data.containsKey('data') ? data['data'] : data;
 }
 
-Object? _songs(Uint8List bytes, Uri api, MusicSource source) {
+Object? _songs(Uint8List bytes, Uri api, MusicSource? source) {
   final data = _unpack(utf8.decode(bytes));
   if (data is! List) throw _formatError;
   for (final row in data.whereType<Map>()) {
     // Last-resort aliases. Rust still validates IDs, deduplicates and strips
     // every URL before returning a track that could enter the library.
-    row['hash'] ??= _linkId(row['url'], api, 'url');
-    row['pic_id'] ??= _linkId(row['pic'], api, 'pic');
-    row['lyric_id'] ??= _linkId(row['lrc'], api, 'lrc');
-    _normalizeDuration(row, source, search: true);
+    final url = _resource(row['url'], api, 'url');
+    final actual =
+        source ?? sourceFromName(row['source'] ?? row['server'] ?? url?.server);
+    if (!MusicSource.metingSources.contains(actual)) continue;
+    if (source == null) row['source'] = actual.name;
+    if (url?.server == actual.name) row['hash'] ??= url?.id;
+    final pic = _resource(row['pic'], api, 'pic');
+    if (pic?.server == actual.name) row['pic_id'] ??= pic?.id;
+    final lrc = _resource(row['lrc'], api, 'lrc');
+    if (lrc?.server == actual.name) row['lyric_id'] ??= lrc?.id;
+    _normalizeDuration(row, actual, search: true);
   }
-  return nativeRequest({'op': 'search', 'server': source.name, 'data': data});
+  return nativeRequest({
+    'op': 'search',
+    if (source != null) 'server': source.name,
+    'data': data,
+  });
 }
 
-String? _linkId(Object? value, Uri api, String type) {
+({String? server, String? id})? _resource(Object? value, Uri api, String type) {
   if (value is! String) return null;
   final link = Uri.tryParse(value);
   if (link == null ||
@@ -321,11 +342,10 @@ String? _linkId(Object? value, Uri api, String type) {
   try {
     final query = link.queryParametersAll;
     if (query.values.any((values) => values.length != 1) ||
-        query['server']?.single != api.queryParameters['server'] ||
         query['type']?.single != type) {
       return null;
     }
-    return query['id']?.single;
+    return (server: query['server']?.single, id: query['id']?.single);
   } on FormatException {
     return null;
   }

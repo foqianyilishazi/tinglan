@@ -124,7 +124,9 @@ class Gateway {
     if (server != null || !MusicSource.metingSources.contains(source)) {
       throw const MusicError('该服务不支持这个音源');
     }
-    if (meting != null) return meting!.search(source, keyword.trim());
+    if (meting != null) {
+      return meting!.search(aggregateMeting ? null : source, keyword.trim());
+    }
     final result = await _request(
       source,
       'search',

@@ -29,6 +29,41 @@ MetingClient _client(MockClientHandler handler, {String token = ''}) =>
     );
 
 void main() {
+  test('直连聚合搜索不带 server，按实际来源区分同 ID 歌曲及资源', () async {
+    final gateway = Gateway(
+      () => _api.toString(),
+      aggregateMeting: true,
+      meting: _client((request) async {
+        final query = request.url.queryParameters;
+        if (query['type'] == 'url') {
+          expect(query, {'type': 'url', 'server': 'tencent', 'id': '42'});
+          return _json({'url': 'https://cdn.example/song'});
+        }
+        expect(query, {'type': 'search', 'id': '晨光'});
+        return _json([
+          {'source': 'netease', 'id': '42', 'title': '晨光'},
+          {
+            'server': 'tencent',
+            'id': '42',
+            'title': '晨光',
+            'pic': '/api?server=kugou&type=pic&id=wrong',
+          },
+          {
+            'title': '晚风',
+            'url': '/api?server=qishui&type=url&id=43',
+            'duration': 3,
+          },
+          {'id': '44', 'title': '未知'},
+        ]);
+      }),
+    );
+    addTearDown(gateway.close);
+    final songs = await gateway.search(MusicSource.kugou, '晨光');
+    expect(songs.map((s) => s.key), ['netease:42', 'tencent:42', 'qishui:43']);
+    expect(songs[1].artworkId, isNull);
+    expect(songs.last.duration, const Duration(seconds: 3));
+    await gateway.resolve(songs[1]);
+  });
   test('aggregate search omits server and preserves per-row source', () async {
     final requests = <http.Request>[];
     final gateway = Gateway(

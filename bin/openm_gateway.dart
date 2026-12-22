@@ -118,13 +118,15 @@ final class OpenMGateway {
       throw const _Failure(400);
     }
     final query = request.uri.queryParametersAll;
-    if (query.length != 3 || query.values.any((v) => v.length != 1)) {
+    if (query.values.any((v) => v.length != 1)) {
       throw const _Failure(400);
     }
     final server = query['server']?.single;
     final type = query['type']?.single;
     final id = query['id']?.single.trim() ?? '';
-    if (!_sources.contains(server) ||
+    final aggregate = server == null && type == 'search';
+    if (query.length != (aggregate ? 2 : 3) ||
+        (!aggregate && !_sources.contains(server)) ||
         !_types.contains(type) ||
         id.isEmpty ||
         utf8.encode(id).length > 512 ||
@@ -134,8 +136,58 @@ final class OpenMGateway {
     // Translate before signing: Meting authenticates the exact upstream query.
     final upstreamType = metingV3 && type == 'lyrics' ? 'lrc' : type;
     return _endpoint.replace(
-      queryParameters: {'server': server, 'type': upstreamType, 'id': id},
+      queryParameters: {'server': ?server, 'type': upstreamType, 'id': id},
     );
+  }
+
+  Future<List<int>> _aggregate(
+    HttpClient client,
+    Uri uri,
+    String account,
+  ) async {
+    final failures = <int>[];
+    final groups = await Future.wait(
+      _sources.map((source) async {
+        final target = uri.replace(
+          queryParameters: {'server': source, ...uri.queryParameters},
+        );
+        try {
+          final bytes = await _fetch(client, target, account).timeout(timeout);
+          final rows = jsonDecode(utf8.decode(bytes)) as List;
+          final seen = <String>{};
+          return rows
+              .cast<Map<String, dynamic>>()
+              .where((row) => seen.add(row['id'].toString()))
+              .take(100)
+              .map((row) => row..['source'] = source)
+              .iterator;
+        } on _Failure catch (error) {
+          failures.add(error.status);
+        } on TimeoutException {
+          failures.add(504);
+        } on Exception {
+          failures.add(502);
+        }
+        return null;
+      }),
+    );
+    final results = <Map<String, dynamic>>[];
+    // Interleave sources so the client's 100-song limit cannot hide a provider.
+    final active = groups.nonNulls.toList();
+    while (active.isNotEmpty && results.length < 100) {
+      active.removeWhere((group) => !group.moveNext());
+      for (final group in active) {
+        results.add(group.current);
+        if (results.length == 100) break;
+      }
+    }
+    if (results.isEmpty && failures.isNotEmpty) {
+      for (final status in [401, 403, 429, 504]) {
+        if (failures.contains(status)) throw _Failure(status);
+      }
+      throw _Failure(failures.first);
+    }
+    return _responseBytes(results);
   }
 
   void _sign(HttpHeaders headers, Uri uri, {required String? account}) {
@@ -244,16 +296,20 @@ final class OpenMGateway {
       }
       final account = _account(request.headers);
       final uri = _target(request);
-      if (_active >= 8) {
+      final aggregate = !uri.queryParameters.containsKey('server');
+      final slots = aggregate ? _sources.length : 1;
+      if (_active + slots > 8) {
         throw const _Failure(429);
       }
       final client = _clientFactory();
-      _active++;
+      _active += slots;
       try {
-        body = await _fetch(client, uri, account).timeout(timeout);
+        body = aggregate
+            ? await _aggregate(client, uri, account)
+            : await _fetch(client, uri, account).timeout(timeout);
       } finally {
         client.close(force: true);
-        _active--;
+        _active -= slots;
       }
     } on _Failure catch (error) {
       status = error.status;

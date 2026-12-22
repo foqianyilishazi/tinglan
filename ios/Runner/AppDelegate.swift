@@ -10,6 +10,7 @@ import UIKit
   #endif
 
   static var quickChannel: FlutterMethodChannel?
+  private let backup = BackupExporter()
 
   override func application(
     _ application: UIApplication,
@@ -17,6 +18,16 @@ import UIKit
   ) -> Bool {
     if let routes = registrar(forPlugin: "TinglanAudioRoutes") {
       routes.register(AudioRouteFactory(), withId: "app.openm/audio-routes")
+    }
+    if let channel = registrar(forPlugin: "TinglanBackup") {
+      FlutterMethodChannel(name: "app.openm/backup", binaryMessenger: channel.messenger())
+        .setMethodCallHandler { [weak self] call, reply in
+          guard let self = self, let root = self.window?.rootViewController,
+                let path = call.arguments as? String, call.method == "save" else {
+            reply(FlutterMethodNotImplemented); return
+          }
+          self.backup.save(URL(fileURLWithPath: path), root, reply)
+        }
     }
     GeneratedPluginRegistrant.register(with: self)
     if let quick = registrar(forPlugin: "ListeningShortcuts") {
@@ -146,3 +157,25 @@ private final class CarCatalog: NSObject, MPPlayableContentDataSource, MPPlayabl
   }
 }
 #endif
+
+private final class BackupExporter: NSObject, UIDocumentPickerDelegate {
+  private var pending: FlutterResult?
+
+  func save(_ url: URL, _ root: UIViewController, _ reply: @escaping FlutterResult) {
+    guard pending == nil, root.presentedViewController == nil, url.pathExtension == "tinglan" else {
+      reply(FlutterError(code: "picker", message: "无法打开文件选择器", details: nil)); return
+    }
+    pending = reply
+    let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+    picker.delegate = self
+    root.present(picker, animated: true)
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    pending?(false); pending = nil
+  }
+
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    pending?(!urls.isEmpty); pending = nil
+  }
+}

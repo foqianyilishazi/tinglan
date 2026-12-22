@@ -248,7 +248,7 @@ class ClientConnections {
       historyScope: profile.kind == ServiceKind.local ? profile.key : null,
       server: server,
       serverSource: profile.kind.serverSource ?? MusicSource.subsonic,
-      aggregateMeting: profile.kind == ServiceKind.meting && profile.compatible,
+      aggregateMeting: profile.kind == ServiceKind.meting,
       meting: meting,
     );
     onStart?.call(gateway.close);
