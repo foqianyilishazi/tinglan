@@ -115,11 +115,12 @@ extension LibraryBackup on Library {
     _checkEmpty();
     final stage = await _media.createTemp('restore-');
     try {
-      final rows = (await _readBackup(
+      final backup = await _readBackup(
         input,
         stage: stage,
         expectedDigest: expectedDigest,
-      )).rows;
+      );
+      final rows = backup.rows;
       _checkEmpty();
       final moved = <File>[];
       _db.execute('BEGIN IMMEDIATE');
@@ -141,6 +142,11 @@ extension LibraryBackup on Library {
         for (final row in rows['tracks']!) {
           final id = row.first as String;
           final dest = _file(_media, id);
+          final verified = backup.reused[id];
+          if (verified != null) {
+            _require(_mediaStamp(dest) == verified);
+            continue;
+          }
           _require(
             FileSystemEntity.typeSync(dest.path, followLinks: false) ==
                 FileSystemEntityType.notFound,
@@ -158,7 +164,7 @@ extension LibraryBackup on Library {
         rethrow;
       }
       _backupRestored();
-      return moved.length;
+      return rows['tracks']!.length;
     } finally {
       await stage.delete(recursive: true);
     }
@@ -287,6 +293,17 @@ _inspectBackup(File input) async {
   );
 }
 
+typedef _MediaStamp = (int, DateTime, DateTime);
+
+_MediaStamp? _mediaStamp(File file) {
+  final type = FileSystemEntity.typeSync(file.path, followLinks: false);
+  if (type == FileSystemEntityType.notFound) return null;
+  _require(type == FileSystemEntityType.file);
+  final stat = file.statSync();
+  _require(stat.type == FileSystemEntityType.file);
+  return (stat.size, stat.modified, stat.changed);
+}
+
 Stream<List<int>> _audioChunks(
   RandomAccessFile src,
   int left,
@@ -301,7 +318,10 @@ Stream<List<int>> _audioChunks(
   }
 }
 
-Future<({_Rows rows, int audioBytes, String digest})> _readBackup(
+Future<
+  ({_Rows rows, int audioBytes, String digest, Map<String, _MediaStamp> reused})
+>
+_readBackup(
   File input, {
   Directory? stage,
   String? expectedDigest,
@@ -335,12 +355,25 @@ Future<({_Rows rows, int audioBytes, String digest})> _readBackup(
     _require(sizes.length == rows['tracks']!.length);
     final audioBytes = await src.length() - 40 - size;
     var remaining = audioBytes;
+    final reused = <String, _MediaStamp>{};
     for (final (i, row) in rows['tracks']!.indexed) {
       final id = row.first as String;
       final left = sizes[i];
       _require(left > 0 && left <= remaining);
       remaining -= left;
-      final out = stage == null
+      // A crash after rename but before COMMIT can leave valid audio behind.
+      // Never replace it or include it in the rollback deletion list.
+      if (stage != null) {
+        final existing = _file(stage.parent, id);
+        final stamp = _mediaStamp(existing);
+        if (stamp != null) {
+          _require(stamp.$1 == left);
+          final hash = await sha256.bind(existing.openRead()).first;
+          _require(id.startsWith('$hash.') && _mediaStamp(existing) == stamp);
+          reused[id] = stamp;
+        }
+      }
+      final out = stage == null || reused.containsKey(id)
           ? null
           : await _file(stage, id).open(mode: FileMode.write);
       try {
@@ -351,7 +384,12 @@ Future<({_Rows rows, int audioBytes, String digest})> _readBackup(
       }
     }
     _require(remaining == 0 && await src.position() == await src.length());
-    return (rows: rows, audioBytes: audioBytes, digest: digest.toString());
+    return (
+      rows: rows,
+      audioBytes: audioBytes,
+      digest: digest.toString(),
+      reused: reused,
+    );
   } on TypeError {
     throw const FormatException('备份清单格式不正确');
   } finally {

@@ -113,6 +113,64 @@ void main() {
       expect(Directory('${target.path}/music').listSync(), isEmpty);
     }
   });
+  test(
+    'retry after interrupted restore reuses verified orphan audio',
+    () async {
+      final orphan = File('${target.path}/music/$id')..writeAsBytesSync(audio);
+      orphan.setLastModifiedSync(DateTime.utc(2020));
+      final original = orphan.lastModifiedSync();
+      dest.dispose();
+      dest = Library.open(target);
+      final report = await dest.verifyBackup(backup);
+      expect(report.canRestore, isTrue);
+      expect(
+        await dest.restoreBackup(backup, expectedDigest: report.manifestDigest),
+        1,
+      );
+      expect(orphan.lastModifiedSync(), original);
+      expect(dest.playlistTracks(9).single.id, id);
+      expect(dest.favorite(dest.tracks.single), isTrue);
+    },
+  );
+  test('partial restore counts both reused and newly written audio', () async {
+    final extra = [1, 3, 5];
+    final extraId = '${sha256.convert(extra)}.wav';
+    File('${home.path}/music/$extraId').writeAsBytesSync(extra);
+    final db = sqlite3.open('${home.path}/library.sqlite');
+    db.execute("INSERT INTO tracks(id,title,artist) VALUES(?, 'B', 'test')", [
+      extraId,
+    ]);
+    db.dispose();
+    backup = File('${home.path}/partial.tinglan');
+    await source.exportBackup(backup);
+    File('${target.path}/music/$id').writeAsBytesSync(audio);
+    expect(await dest.restoreBackup(backup), 2);
+    expect(dest.tracks, hasLength(2));
+    expect(File('${target.path}/music/$extraId').readAsBytesSync(), extra);
+  });
+  test('orphan cannot mask damaged backup audio', () async {
+    final prior = File('${target.path}/music/$id')..writeAsBytesSync(audio);
+    final bytes = backup.readAsBytesSync();
+    bytes[bytes.length - 1] ^= 1;
+    backup.writeAsBytesSync(bytes);
+    await expectLater(dest.restoreBackup(backup), throwsFormatException);
+    expect(dest.tracks, isEmpty);
+    expect(prior.readAsBytesSync(), audio);
+  });
+  test('same size but wrong content is never reused', () async {
+    final wrong = List<int>.filled(audio.length, 1);
+    final prior = File('${target.path}/music/$id')..writeAsBytesSync(wrong);
+    await expectLater(dest.restoreBackup(backup), throwsFormatException);
+    expect(prior.readAsBytesSync(), wrong);
+    expect(dest.tracks, isEmpty);
+  });
+  test('matching audio behind a symlink is refused', () async {
+    final link = Link('${target.path}/music/$id')
+      ..createSync('${home.path}/music/$id');
+    await expectLater(dest.restoreBackup(backup), throwsFormatException);
+    expect(link.existsSync(), isTrue);
+    expect(dest.tracks, isEmpty);
+  }, skip: Platform.isWindows);
   test('existing file forces transaction rollback', () async {
     final prior = File('${target.path}/music/$id')..writeAsStringSync('prior');
     await expectLater(dest.restoreBackup(backup), throwsFormatException);
