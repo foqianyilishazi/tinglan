@@ -75,7 +75,7 @@ def macos(path, arch, version, *, notarized=False):
         info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
         require(info['CFBundleIdentifier'] == 'app.openm.openm' and
                 info['CFBundleShortVersionString'] + '+' + info['CFBundleVersion'] == version, 'Wrong Mac build')
-        run('codesign', '--verify', '--deep', '--strict', app)
+        run('bash', 'tool/verify-macos-signing.sh', app, 'notarize' if notarized else 'local')
         details = output('codesign', '-dv', '--verbose=4', app, stderr=subprocess.STDOUT)
         if notarized:
             require(b'Authority=Developer ID Application:' in details, 'Expected Developer ID Application')

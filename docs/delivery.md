@@ -9,6 +9,8 @@
   - `bash tool/package-ios-release.sh rehearse /路径/Tinglan.xcarchive` 校验归档的应用 ID、版本和团队，临时导出并验签，完成后删除临时 IPA。不启用描述文件更新。
   - 仅获准让 Xcode 联网更新描述文件时运行 `bash tool/package-ios-release.sh build`。从源码归档，固定本地导出，不自动改构建号、不上传。版本目录或候选根目录已有同名 IPA 时停止。独立验包使用 `bash tool/verify-ios-release.sh 文件.ipa`；设置上述团队变量可额外核对预期团队。
 - macOS：在具有 `aarch64-apple-darwin` 和 `x86_64-apple-darwin` 的 Rust 工具链环境执行 `bash tool/build-macos-universal.sh`，再执行 `bash tool/package-macos-release.sh local universal`。每个 Mach-O 都要有两种架构，Rust 两个导出也要逐架构通过。`bash tool/package-macos-release.sh preflight` 仅检查工具、Developer ID 身份和公证档案名，不联网验证凭据。正式配置见下文；仅获准提交时才用 `notarize universal`。
+  - 本地 ad hoc 签名没有团队 ID，不启用 Hardened Runtime，否则系统可能在启动时拒绝加载内嵌框架。正式包仍须启用 Hardened Runtime，所有架构及框架须使用同一 Developer ID 团队。
+  - 静态验签不能代替启动测试。分别解压并验签两个 ZIP，在图形会话中退出听澜后执行 `swift tool/smoke-macos.swift /解压目录/听澜.app`。测试使用当前用户的正常应用容器，检查启动完成及可见窗口，再请求该实例正常退出。通用包在 Apple Silicon 上正常启动不代表 Intel 实机通过。
 - 打包脚本输出到 `build/candidates/`。将核验过的候选文件按原名放入版本子目录，不覆盖旧包；从该目录对下面八份文件生成 `SHA256SUMS`（文件名不带目录）。保留独立可信的校验记录，不能靠重算清单消除不匹配。
 - 在 macOS 安装 Xcode、Android SDK Build Tools 36、Python 3、支持 zstd 的 tar 和已认证的 `gh`。从可信记录设置 `OPENM_ANDROID_CERT_SHA256`，保留 `build/deliverables/` 中原始 v0.1.7 调试 APK，然后执行：
 

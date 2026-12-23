@@ -53,6 +53,7 @@ migrate_working_dir/
 .pub-cache/
 .pub/
 /build/
+/安装包/
 /coverage/
 
 # Symbolication related

@@ -41,12 +41,15 @@ plist="$app/Contents/Info.plist"
 [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "${version%+*}" && $(plutil -extract CFBundleVersion raw "$plist") == "${version#*+}" ]] || fail 'Stale build'
 frameworks="$app/Contents/Frameworks"
 bash tool/verify-macos-arch.sh "$app" "$arch"
-sign=(codesign --force --options runtime "$timestamp" --sign "$identity")
+# Ad hoc signatures have no Team ID. Hardened library validation would reject
+# our embedded frameworks at launch even though codesign --verify succeeds.
+sign=(codesign --force "$timestamp" --sign "$identity")
+if [[ $mode == notarize ]]; then sign+=(--options runtime); fi
 for framework in "$frameworks"/*.framework; do
   "${sign[@]}" "$framework"
 done
 "${sign[@]}" --entitlements macos/Runner/Release.entitlements "$app"
-codesign --verify --deep --strict "$app"
+bash tool/verify-macos-signing.sh "$app" "$mode"
 if [[ $mode == notarize ]]; then
   codesign -dv --verbose=4 "$app" 2>&1 | grep -q '^Authority=Developer ID Application:' || fail 'Incorrect signer'
   ditto -c -k --keepParent "$app" "$stage/submit.zip"
@@ -59,7 +62,7 @@ ditto -c -k --keepParent "$app" "$stage/final.zip"
 unzip -tq "$stage/final.zip"
 ditto -x -k "$stage/final.zip" "$stage/check"
 restored="$stage/check/听澜.app"
-codesign --verify --deep --strict "$restored"
+bash tool/verify-macos-signing.sh "$restored" "$mode"
 bash tool/verify-macos-arch.sh "$restored" "$arch"
 if [[ $mode == notarize ]]; then
   xcrun stapler validate "$restored"
