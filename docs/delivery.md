@@ -18,6 +18,26 @@ python3 tool/verify-candidates.py 50998287285 6b02769a2836710062f5a7633c7efac592
 
 校验范围：迁移 APK、正式 APK/AAB、发行 IPA、ARM64 和通用 ad hoc ZIP、Windows EXE、Ubuntu DEB。脚本读取 GitHub 运行记录，检查两端四阶段日志和归档摘要，可加 `--cache 目录` 复用按 artifact ID 命名的 ZIP。归档或日志过期时需重新构建并更新运行号及可信提交，不能跳过校验。当前候选包分批构建，不能替代最终同一提交的发行验收。
 
+### Windows 安装包签名
+
+仅在可信 Windows 签名机上使用 PowerShell 7 和 Windows SDK 的 `signtool.exe`。把通过上述 CI 归档校验的原始安装包放在 `build/candidates/<版本>/`。签名证书须位于 `CurrentUser\My`，有可用私钥及受信任的代码签名证书链。通过独立可信记录设置 `OPENM_WINDOWS_CERT_SHA256`（证书 DER 的 SHA-256，64 位十六进制，不带冒号）。不要向仓库或 CI 提交证书、私钥或口令。
+
+```powershell
+.\tool\package-windows-release.ps1 -Mode preflight
+# $ciHash 为已核验的原始 EXE 摘要，不是 Actions ZIP 摘要；$tsa 为获准的 HTTPS 时间戳地址。
+.\tool\package-windows-release.ps1 -Mode sign -ExpectedSha256 $ciHash -TimestampUrl $tsa
+# $signedHash 为上一步成功输出并独立保存的签后 EXE 摘要。
+.\tool\package-windows-release.ps1 -Mode verify -ExpectedSha256 $signedHash
+```
+
+只有 `sign` 调用签名和 RFC 3161 时间戳服务。SignTool 的 `/sha1` 仅用于选择证书，文件摘要和时间戳均为 SHA-256。通过系统信任、签名证书和时间戳检查后，输出到版本目录的 `signed/`，不覆盖原件。签名范围仅为安装程序，不代表内部 EXE、DLL 或卸载程序已独立签名。桌面 CI 不使用私钥，仅测试未签名包被拒绝。
+
+### 五端正式文件检查（不会发布）
+
+1. 从干净的 `main` 同一提交构建全部候选包，记录提交和构建来源。保留原八份文件与清单，将 Windows 签后 EXE 和已装订公证票据的 `OpenM-<版本>-macos-universal-notarized.zip` 单独放入版本目录的 `signed/`。
+2. 在 Mac 上设置可信的 `OPENM_ANDROID_CERT_SHA256`、`OPENM_IOS_TEAM_ID`、`OPENM_MAC_CERT_SHA1`。从 Windows 验签记录通过独立可信渠道传入 `OPENM_WINDOWS_VERIFIED_SHA256`，不能直接取待验文件的哈希。Mac 仅比对该摘要及签名前后安装内容，不能替代 Windows Authenticode 验签。
+3. 执行 `python3 tool/verify-candidates.py <桌面运行号> <本地HEAD完整提交> --release`。检查桌面运行提交、原始候选包、签后 Windows 内容、Mac 双架构签名身份、装订与 Gatekeeper。通过后列出六份发行文件摘要，不含迁移包和本地签名 ZIP。工具无法仅凭二进制证明移动端和 Mac 的源码提交，仍须人工核对构建记录和真机验收。当前历史候选集不符合这一要求。
+
 ## 历史记录：0.1.7+8 本机调试包
 
 2026-12-18 · 调试构建 · 应用 ID：`app.openm.openm`

@@ -125,7 +125,24 @@ jobs:
           $remove = Start-Process $uninstaller.FullName -ArgumentList '/VERYSILENT','/NORESTART' -Wait -PassThru
           if ($remove.ExitCode -or (Test-Path "$dest\openm.exe") -or (Test-Path "$dest\data\app.so")) { throw 'Uninstall failed' }
           Check-Fixture removed
-          Get-FileHash $setup.FullName
+          $hash = (Get-FileHash $setup.FullName).Hash
+          Write-Output $hash
+          # Exercise the actual verifier without private keys or a signing service.
+          $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$sdk) { throw 'Missing Windows SDK SignTool' }
+          $env:PATH = "$($sdk.DirectoryName);$env:PATH"
+          $env:OPENM_WINDOWS_CERT_SHA256 = '0' * 64
+          $v = $setup.VersionInfo.FileVersionRaw.ToString(3)
+          $dir = New-Item -ItemType Directory -Force "build\candidates\$v\signed"
+          Copy-Item -LiteralPath $setup.FullName -Destination $dir.FullName
+          try {
+            & .\tool\package-windows-release.ps1 -Mode verify -ExpectedSha256 $hash
+            throw 'Unsigned setup passed release verification'
+          } catch {
+            if ($_.Exception.Message -ne 'SignTool verification failed or missing timestamp') { throw }
+            Write-Output 'Unsigned setup correctly rejected'
+            $global:LASTEXITCODE = 0  # Expected SignTool failure, not a failed Actions step.
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Tinglan-${{ matrix.os }}-${{ github.sha }}
