@@ -4,7 +4,7 @@ import MediaPlayer
 import UIKit
 
 @main
-@objc class AppDelegate: FlutterAppDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   #if OPENM_CARPLAY_AUDIO
   private var carCatalog: CarCatalog?
   #endif
@@ -12,38 +12,38 @@ import UIKit
   static var quickChannel: FlutterMethodChannel?
   private let backup = BackupExporter()
 
-  override func application(
-    _ application: UIApplication,
-    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
-  ) -> Bool {
-    if let routes = registrar(forPlugin: "TinglanAudioRoutes") {
+  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    let registry = engineBridge.pluginRegistry
+    if let routes = registry.registrar(forPlugin: "TinglanAudioRoutes") {
       routes.register(AudioRouteFactory(), withId: "app.openm/audio-routes")
     }
-    if let channel = registrar(forPlugin: "TinglanBackup") {
+    if let channel = registry.registrar(forPlugin: "TinglanBackup") {
       FlutterMethodChannel(name: "app.openm/backup", binaryMessenger: channel.messenger())
         .setMethodCallHandler { [weak self] call, reply in
-          guard let self = self, let root = self.window?.rootViewController,
+          let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+          guard let self = self, let root = scene?.keyWindow?.rootViewController,
                 let path = call.arguments as? String, call.method == "save" else {
             reply(FlutterMethodNotImplemented); return
           }
           self.backup.save(URL(fileURLWithPath: path), root, reply)
         }
     }
-    GeneratedPluginRegistrant.register(with: self)
-    if let quick = registrar(forPlugin: "ListeningShortcuts") {
+    GeneratedPluginRegistrant.register(with: registry)
+    if let quick = registry.registrar(forPlugin: "ListeningShortcuts") {
       Self.quickChannel = FlutterMethodChannel(name: "app.openm.openm/quick", binaryMessenger: quick.messenger())
     }
-    if let logins = registrar(forPlugin: "TinglanServerLogins") {
+    if let logins = registry.registrar(forPlugin: "TinglanServerLogins") {
       registerServerLogins(logins.messenger())
     }
     // Opt in only for a future signed build with Apple's playable-content
     // entitlement. Registration is not proof of CarPlay availability.
     #if OPENM_CARPLAY_AUDIO
-    if let car = registrar(forPlugin: "TinglanCarCatalog") {
+    if let car = registry.registrar(forPlugin: "TinglanCarCatalog") {
       carCatalog = CarCatalog(car.messenger())
     }
     #endif
-    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 }
 
@@ -69,7 +69,7 @@ private final class AudioRouteView: NSObject, FlutterPlatformView {
 }
 
 #if OPENM_CARPLAY_AUDIO
-// The Runner uses the UIApplication lifecycle (no CarPlay scene manifest).
+// The phone scene does not declare a CarPlay scene.
 // MediaPlayer's synchronous data source reads only completed, redacted pages.
 private final class CarCatalog: NSObject, MPPlayableContentDataSource, MPPlayableContentDelegate {
   private let channel: FlutterMethodChannel

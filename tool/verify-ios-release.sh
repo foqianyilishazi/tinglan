@@ -32,6 +32,13 @@ for bundle, identifier in [(app, 'app.openm.openm'), (widget, 'app.openm.openm.L
     info = plistlib.loads((bundle/'Info.plist').read_bytes())
     require(info['CFBundleIdentifier'] == identifier, 'bundle identifier')
     require(info['CFBundleShortVersionString'] == version and info['CFBundleVersion'] == build, 'version')
+    if bundle == app:
+        configs = info.get('UIApplicationSceneManifest', {}).get('UISceneConfigurations', {})
+        scenes = configs.get('UIWindowSceneSessionRoleApplication', [])
+        require(scenes and scenes[0].get('UISceneDelegateClassName') == 'FlutterSceneDelegate'
+                and scenes[0].get('UISceneStoryboardFile') == 'Main'
+                and any(p.is_dir() for p in [app/'Main.storyboardc', app/'Base.lproj/Main.storyboardc']),
+                'missing Flutter window scene or Main storyboard (required for iOS 27 launch)')
     device_binary(bundle / info['CFBundleExecutable'])
     profile = plistlib.loads(subprocess.check_output(['security','cms','-D','-i',str(bundle/'embedded.mobileprovision')]))
     require(profile['ExpirationDate'] > datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None), 'expired profile')
