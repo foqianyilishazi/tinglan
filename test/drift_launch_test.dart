@@ -9,6 +9,30 @@ import 'package:openm/ui/service_picker.dart';
 import 'package:openm/ui/style.dart';
 
 void main() {
+  for (final brightness in Brightness.values) {
+    testWidgets('iOS 启动首帧跟随系统底色并仅显示一个品牌图标 $brightness', (tester) async {
+      final ready = Completer<Widget>();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(platform: TargetPlatform.iOS),
+          home: MediaQuery(
+            data: MediaQueryData(platformBrightness: brightness),
+            child: DriftLaunch(initialize: () => ready.future),
+          ),
+        ),
+      );
+      expect(find.byType(BrandMark), findsOneWidget);
+      expect(
+        tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+        brightness == Brightness.dark
+            ? const Color(0xff1f2027)
+            : const Color(0xfff8f5f2),
+      );
+      ready.complete(const SizedBox());
+      await tester.pumpAndSettle();
+    });
+  }
+
   testWidgets('漂流只在冷启动播放；服务由用户选择，换视图与调整窗口不重新初始化', (tester) async {
     var opens = 0;
     final selections = <ServiceKind>[];

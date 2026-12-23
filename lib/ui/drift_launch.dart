@@ -113,7 +113,17 @@ class _DriftScene extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final dark = context.colors.brightness == Brightness.dark;
+    // Match the iOS launch storyboard even while saved preferences load.
+    final ios = Theme.of(context).platform == TargetPlatform.iOS;
+    final dark =
+        (ios
+            ? MediaQuery.platformBrightnessOf(context)
+            : context.colors.brightness) ==
+        Brightness.dark;
+    final background = ios
+        ? (dark ? const Color(0xff1f2027) : const Color(0xfff8f5f2))
+        : (dark ? const Color(0xff091832) : const Color(0xffeaf5ff));
+    final shadow = ios ? const Color(0xff006b64) : const Color(0xff005aff);
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
       child: Semantics(
@@ -124,9 +134,7 @@ class _DriftScene extends StatelessWidget {
           behavior: HitTestBehavior.opaque,
           child: ExcludeSemantics(
             child: Scaffold(
-              backgroundColor: dark
-                  ? const Color(0xff091832)
-                  : const Color(0xffeaf5ff),
+              backgroundColor: background,
               body: LayoutBuilder(
                 builder: (context, bounds) {
                   final compact = bounds.maxHeight < 430;
@@ -157,9 +165,9 @@ class _DriftScene extends StatelessWidget {
                                     ),
                                     boxShadow: [
                                       BoxShadow(
-                                        color: const Color(
-                                          0xff005aff,
-                                        ).withValues(alpha: .24 * rise),
+                                        color: shadow.withValues(
+                                          alpha: .24 * rise,
+                                        ),
                                         blurRadius: 32,
                                         offset: const Offset(0, 12),
                                       ),
