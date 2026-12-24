@@ -27,13 +27,5 @@ class MainFlutterWindow: NSWindow {
     )
     super.awakeFromNib()
     title = "听澜"
-
-    // Read this build's icon directly instead of reusing a cached Dock image
-    // from a previous build with the same bundle identifier.
-    if let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
-       let url = Bundle.main.url(forResource: name, withExtension: "icns"),
-       let icon = NSImage(contentsOf: url) {
-      NSApp.applicationIconImage = icon
-    }
   }
 }
