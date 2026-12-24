@@ -249,6 +249,9 @@ class ClientConnections {
       server: server,
       serverSource: profile.kind.serverSource ?? MusicSource.subsonic,
       aggregateMeting: profile.kind == ServiceKind.meting,
+      loadPlaylistOrder: library.serverPlaylistOrder,
+      savePlaylistOrder: library.setServerPlaylistOrder,
+      discardPlaylistOrder: library.deleteServerPlaylistOrder,
       meting: meting,
     );
     onStart?.call(gateway.close);
@@ -285,6 +288,7 @@ class ClientConnections {
       final account =
           gateway.server?.accountScope ?? gateway.meting?.accountScope;
       final scope = account == null ? profile.key : '${profile.key}:$account';
+      gateway.configurePlaylistScope(scope);
       library.rememberService(
         connection.profile,
         startup: connection.startup,

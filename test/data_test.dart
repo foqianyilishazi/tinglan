@@ -8,6 +8,7 @@ import 'package:openm/core/gateway.dart';
 import 'package:openm/core/lyrics.dart';
 import 'package:openm/core/library.dart';
 import 'package:openm/core/playlist_order.dart';
+import 'package:openm/core/service.dart';
 import 'package:openm/core/track.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -117,6 +118,80 @@ void main() {
     expect(reopened.find(other.key)?.discNumber, isNull);
     reopened.deletePlaylist(list);
     expect(reopened.playlistOrder(list), PlaylistOrder.original);
+  });
+
+  test('服务器歌单排序按服务账号和歌单 ID 持久化隔离', () async {
+    final home = await Directory.systemTemp.createTemp('openm-server-order-');
+    addTearDown(() => home.delete(recursive: true));
+    var db = Library.open(home);
+    Gateway gateway() => Gateway(
+      () => 'https://demo.example',
+      loadPlaylistOrder: db.serverPlaylistOrder,
+      savePlaylistOrder: db.setServerPlaylistOrder,
+      discardPlaylistOrder: db.deleteServerPlaylistOrder,
+    );
+
+    var session = gateway();
+    session.configurePlaylistScope('navidrome:account-a');
+    session.setPlaylistOrder('same-id', PlaylistOrder.title);
+    session.setPlaylistOrder('other-id', PlaylistOrder.track);
+    expect(session.playlistOrder('same-id'), PlaylistOrder.title);
+    expect(session.playlistOrder('other-id'), PlaylistOrder.track);
+    session.configurePlaylistScope('navidrome:account-b');
+    expect(session.playlistOrder('same-id'), PlaylistOrder.original);
+    session.setPlaylistOrder('same-id', PlaylistOrder.artist);
+    session.close();
+    session.setPlaylistOrder('same-id', PlaylistOrder.newest);
+    expect(session.playlistOrder('same-id'), PlaylistOrder.original);
+    db.dispose();
+
+    db = Library.open(home);
+    addTearDown(db.dispose);
+    session = gateway();
+    addTearDown(session.close);
+    session.configurePlaylistScope('navidrome:account-a');
+    expect(session.playlistOrder('same-id'), PlaylistOrder.title);
+    expect(session.playlistOrder('other-id'), PlaylistOrder.track);
+    session.configurePlaylistScope('navidrome:account-b');
+    expect(session.playlistOrder('same-id'), PlaylistOrder.artist);
+    session.removePlaylistOrder('same-id');
+    expect(session.playlistOrder('same-id'), PlaylistOrder.original);
+    session.configurePlaylistScope('navidrome:account-a');
+    expect(session.playlistOrder('same-id'), PlaylistOrder.title);
+  });
+
+  test('服务器歌单排序不存文件路径，忘记服务器只清除对应排序', () async {
+    final home = await Directory.systemTemp.createTemp('openm-order-forget-');
+    addTearDown(() => home.delete(recursive: true));
+    final db = Library.open(home);
+    addTearDown(db.dispose);
+    const id = 'folder/commute.m3u8';
+    final first = ServiceProfile(ServiceKind.webdav, 'https://one.example/');
+    final other = ServiceProfile(ServiceKind.webdav, 'https://two.example/');
+    for (final profile in [first, other]) {
+      final scope = '${profile.key}:user';
+      db.rememberService(profile, historyScope: scope);
+      db.setServerPlaylistOrder(scope, id, PlaylistOrder.title);
+    }
+    final raw = sqlite3.open(
+      '${home.path}/library.sqlite',
+      mode: OpenMode.readOnly,
+    );
+    addTearDown(raw.dispose);
+    final paths = raw.select(
+      'SELECT 1 FROM settings WHERE instr(name, ?) OR instr(value, ?)',
+      [id, id],
+    );
+    db.forgetProfile(first);
+    expect(
+      db.serverPlaylistOrder('${first.key}:user', id),
+      PlaylistOrder.original,
+    );
+    expect(
+      db.serverPlaylistOrder('${other.key}:user', id),
+      PlaylistOrder.title,
+    );
+    expect(paths, isEmpty);
   });
 
   test(

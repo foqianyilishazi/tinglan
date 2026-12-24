@@ -1268,10 +1268,21 @@ void main() {
     expect(library.lastService, isNull);
   });
 
+  Future<void> signInNavidrome(WidgetTester tester, String username) async {
+    await tap(tester, find.text('Navidrome'));
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.first, 'https://demo.example/nav');
+    await tester.enterText(fields.at(1), username);
+    await tester.enterText(fields.last, 'dummy');
+    await tap(tester, find.text('连接'));
+    expectRecommendation('随机试听');
+  }
+
   Future<ClientConnections> connectNavidrome(
     WidgetTester tester,
     FutureOr<Map<String, Object>> Function(Uri uri) onLibraryRequest, {
     Map<String, Object> Function()? onRecommendations,
+    String username = 'guest',
     Size size = const Size(375, 667),
   }) async {
     final services = await launchPicker(
@@ -1301,13 +1312,7 @@ void main() {
         );
       },
     );
-    await tap(tester, find.text('Navidrome'));
-    final fields = find.byType(TextField);
-    await tester.enterText(fields.first, 'https://demo.example/nav');
-    await tester.enterText(fields.at(1), 'guest');
-    await tester.enterText(fields.last, 'dummy');
-    await tap(tester, find.text('连接'));
-    expectRecommendation('随机试听');
+    await signInNavidrome(tester, username);
     return services;
   }
 
@@ -1372,28 +1377,99 @@ void main() {
     expect(player.current?.title, '新曲');
   });
 
+  Map<String, Object> commutePlaylist(
+    Uri uri, {
+    List<String> titles = const ['B', 'A', 'B'],
+  }) {
+    final list = {'id': 'p', 'name': '晨间通勤', 'songCount': titles.length};
+    if (uri.pathSegments.last == 'getPlaylists.view') {
+      return {
+        'playlists': {
+          'playlist': [list],
+        },
+      };
+    }
+    expect(uri.pathSegments.last, 'getPlaylist.view');
+    expect(uri.queryParameters['id'], 'p');
+    return {
+      'playlist': {
+        ...list,
+        'entry': [
+          for (final title in titles)
+            {'id': title, 'title': title, 'track': title == 'B' ? 1 : 2},
+        ],
+      },
+    };
+  }
+
+  Iterable<String> songTitles(WidgetTester tester) => tester
+      .widgetList<SongRow>(find.byType(SongRow))
+      .map((row) => row.song.title);
+
+  testWidgets('Navidrome 歌单排序在刷新、重新进入和首页播放中沿用', (tester) async {
+    var titles = ['B', 'A', 'B'];
+    await connectNavidrome(
+      tester,
+      (uri) => commutePlaylist(uri, titles: titles),
+    );
+    await tap(tester, find.text('播放列表'));
+    await tap(tester, find.text('晨间通勤'));
+    expect(songTitles(tester), titles);
+    await tap(tester, find.byTooltip('歌单排序'));
+    await tap(tester, find.text('按歌曲名排序'));
+    expect(songTitles(tester), ['A', 'B', 'B']);
+
+    titles = ['B', 'C', 'B'];
+    await tap(tester, find.byTooltip('刷新歌曲'));
+    expect(songTitles(tester), ['B', 'B', 'C']);
+    await tap(tester, find.byTooltip('返回播放列表'));
+    await tap(tester, find.text('晨间通勤'));
+    expect(songTitles(tester), ['B', 'B', 'C']);
+
+    // Play directly from home in a new session, before opening the detail.
+    await tap(tester, find.byTooltip('切换音乐服务'));
+    await signInNavidrome(tester, 'guest');
+    expect(player.current, isNull);
+    await tap(tester, find.text('晨间通勤'));
+    expect(player.tracks.map((song) => song.title), ['B', 'B', 'C']);
+    expect(player.index, 0);
+  });
+
+  testWidgets('Navidrome 服务器歌单排序按账号隔离', (tester) async {
+    Future<void> openPlaylist() async {
+      await tap(tester, find.text('播放列表'));
+      await tap(tester, find.text('晨间通勤'));
+    }
+
+    await connectNavidrome(tester, commutePlaylist, username: 'alice');
+    await openPlaylist();
+    await tap(tester, find.byTooltip('歌单排序'));
+    await tap(tester, find.text('按歌曲名排序'));
+    expect(songTitles(tester), ['A', 'B', 'B']);
+
+    await tap(tester, find.byTooltip('切换音乐服务'));
+    await signInNavidrome(tester, 'bob');
+    await openPlaylist();
+    expect(songTitles(tester), ['B', 'A', 'B']);
+    await tap(tester, find.byTooltip('歌单排序'));
+    await tap(tester, find.text('按音轨号排序'));
+    expect(songTitles(tester), ['B', 'B', 'A']);
+
+    await tap(tester, find.byTooltip('切换音乐服务'));
+    await signInNavidrome(tester, 'alice');
+    await openPlaylist();
+    expect(songTitles(tester), ['A', 'B', 'B']);
+    expect(player.current, isNull);
+  });
+
   testWidgets('Navidrome 首页歌单取消后不抢播，再点按排序保留重复项', (tester) async {
     final pending = Completer<void>();
     var reads = 0;
     final services = await connectNavidrome(tester, (uri) async {
-      final list = {'id': 'p', 'name': '晨间通勤', 'songCount': 3};
-      if (uri.pathSegments.last == 'getPlaylists.view') {
-        return {
-          'playlists': {
-            'playlist': [list],
-          },
-        };
+      if (uri.pathSegments.last == 'getPlaylist.view' && ++reads == 2) {
+        await pending.future;
       }
-      expect(uri.pathSegments.last, 'getPlaylist.view');
-      if (++reads == 2) await pending.future;
-      return {
-        'playlist': {
-          ...list,
-          'entry': [
-            for (final title in ['B', 'A', 'B']) {'id': title, 'title': title},
-          ],
-        },
-      };
+      return commutePlaylist(uri);
     });
     expect(find.text('最近歌单'), findsNothing);
     await tap(tester, find.text('播放列表'));

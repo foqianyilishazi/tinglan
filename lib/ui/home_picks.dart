@@ -130,9 +130,7 @@ extension _HomePicks on _ShellState {
         return;
       }
       if (!songs.every(client.owns)) throw const MusicError('歌曲不属于当前服务');
-      final order = album
-          ? PlaylistOrder.original
-          : gateway.playlistOrders[id] ?? PlaylistOrder.original;
+      final order = album ? PlaylistOrder.original : gateway.playlistOrder(id);
       if (!album) gateway.history?.markList(id, name);
       // From here the player owns cancellation, transport state and errors.
       _cancelPick();

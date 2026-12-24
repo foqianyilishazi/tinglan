@@ -53,11 +53,15 @@ class Gateway {
     this.server,
     MusicSource? serverSource,
     this.aggregateMeting = false,
+    this.loadPlaylistOrder,
+    this.savePlaylistOrder,
+    this.discardPlaylistOrder,
   }) : serverSource = server?.source ?? serverSource ?? MusicSource.subsonic,
        _historyScope = historyScope,
        _client = client ?? http.Client.new,
        assert(meting == null || server == null),
        _cachedPath = cachedPath;
+
   final ArtworkCache? artworkCache;
   OnlineHistory? history;
   final String? _historyScope;
@@ -66,9 +70,12 @@ class Gateway {
   final MusicServer? server;
   final MusicSource serverSource;
   final bool aggregateMeting;
-  // Playlist IDs are scoped to a single login. Never persist server paths or
-  // apply one account's view preferences to another account.
-  final playlistOrders = <String, PlaylistOrder>{};
+  final PlaylistOrder Function(String scope, String id)? loadPlaylistOrder;
+  final void Function(String, String, PlaylistOrder)? savePlaylistOrder;
+  final void Function(String scope, String id)? discardPlaylistOrder;
+  // Cache only for the current login. Persistence starts after authentication.
+  final _playlistOrders = <String, PlaylistOrder>{};
+  String? _playlistScope;
   final String Function() address;
   final http.Client Function() _client;
   final String? Function(Track)? _cachedPath;
@@ -83,13 +90,41 @@ class Gateway {
   bool _closed = false;
   bool get configured => !_closed && gatewayUri(address()) != null;
 
+  void configurePlaylistScope(String scope) {
+    if (_closed || _playlistScope == scope) return;
+    _playlistScope = scope;
+    _playlistOrders.clear();
+  }
+
+  PlaylistOrder playlistOrder(String id) {
+    if (_closed) return PlaylistOrder.original;
+    final scope = _playlistScope;
+    return _playlistOrders[id] ??= scope == null
+        ? PlaylistOrder.original
+        : loadPlaylistOrder?.call(scope, id) ?? PlaylistOrder.original;
+  }
+
+  void setPlaylistOrder(String id, PlaylistOrder order) {
+    if (_closed) return;
+    _playlistOrders[id] = order;
+    final scope = _playlistScope;
+    if (scope != null) savePlaylistOrder?.call(scope, id, order);
+  }
+
+  void removePlaylistOrder(String id) {
+    if (_closed) return;
+    _playlistOrders.remove(id);
+    final scope = _playlistScope;
+    if (scope != null) discardPlaylistOrder?.call(scope, id);
+  }
+
   void close() {
     if (_closed) return;
     _closed = true;
     _closing.add(null);
     unawaited(_closing.close());
     history = null;
-    playlistOrders.clear();
+    _playlistOrders.clear();
     server?.close();
     meting?.close();
     _artwork.clear();

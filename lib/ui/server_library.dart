@@ -419,7 +419,7 @@ class _ServerPlaylistsState extends State<ServerPlaylists> {
         await client.deletePlaylist(list);
         if (!mounted || !identical(client, _remote)) return;
         widget.gateway.history?.updateList(list.id);
-        widget.gateway.playlistOrders.remove(list.id);
+        widget.gateway.removePlaylistOrder(list.id);
       } else {
         final name = await playlistName(
           context,
@@ -598,8 +598,7 @@ class PlaylistDetail extends StatefulWidget {
 
 class _PlaylistDetailState extends State<PlaylistDetail> {
   late Future<List<Track>> _detail = widget.load(widget.list.id);
-  late PlaylistOrder _order =
-      widget.gateway.playlistOrders[widget.list.id] ?? PlaylistOrder.original;
+  late PlaylistOrder _order = widget.gateway.playlistOrder(widget.list.id);
   List<Track>? _source;
   late List<Track> _ordered;
   // The loading sliver temporarily replaces the filter after a removal.
@@ -651,7 +650,7 @@ class _PlaylistDetailState extends State<PlaylistDetail> {
 
   void _sort(PlaylistOrder order) => setState(() {
     _order = order;
-    widget.gateway.playlistOrders[widget.list.id] = order;
+    widget.gateway.setPlaylistOrder(widget.list.id, order);
     _source = null;
   });
 

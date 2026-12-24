@@ -910,16 +910,40 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
-  PlaylistOrder playlistOrder(int id) {
-    final saved = _setting('playlist.order.$id');
+  PlaylistOrder _readPlaylistOrder(String key) {
+    final saved = _setting(key);
     return PlaylistOrder.values.where((it) => it.name == saved).firstOrNull ??
         PlaylistOrder.original;
   }
 
-  void setPlaylistOrder(int id, PlaylistOrder order) {
+  void _writePlaylistOrder(String key, PlaylistOrder order) {
     _db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', [
-      'playlist.order.$id',
+      key,
       order.name,
+    ]);
+    notifyListeners();
+  }
+
+  PlaylistOrder playlistOrder(int id) =>
+      _readPlaylistOrder('playlist.order.$id');
+
+  void setPlaylistOrder(int id, PlaylistOrder order) =>
+      _writePlaylistOrder('playlist.order.$id', order);
+
+  // WebDAV IDs contain relative paths. Store only a digest under the account
+  // prefix that _forgetHistory removes when the server is forgotten.
+  String _serverPlaylistOrderKey(String scope, String id) =>
+      'history.$scope.playlist.order.${sha256.convert(utf8.encode(id))}';
+
+  PlaylistOrder serverPlaylistOrder(String scope, String id) =>
+      _readPlaylistOrder(_serverPlaylistOrderKey(scope, id));
+
+  void setServerPlaylistOrder(String scope, String id, PlaylistOrder order) =>
+      _writePlaylistOrder(_serverPlaylistOrderKey(scope, id), order);
+
+  void deleteServerPlaylistOrder(String scope, String id) {
+    _db.execute('DELETE FROM settings WHERE name=?', [
+      _serverPlaylistOrderKey(scope, id),
     ]);
     notifyListeners();
   }
