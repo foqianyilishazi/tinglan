@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/connections.dart';
@@ -34,6 +36,8 @@ class ServiceHome extends StatefulWidget {
 }
 
 class _ServiceHomeState extends State<ServiceHome> {
+  final _visible = Completer<void>();
+  bool _awaitingForm = false;
   bool _changing = false;
   StartupTarget? _opening;
   VoidCallback? _cancelProbe;
@@ -44,11 +48,13 @@ class _ServiceHomeState extends State<ServiceHome> {
     final services = widget.services;
     if (services.current != null) return;
     final target = _opening = services.library.startupTarget;
-    if (target != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _opening != null) _resume(target);
-      });
-    }
+    if (target != null) unawaited(_resume(target));
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_visible.isCompleted && Visibility.of(context)) _visible.complete();
   }
 
   @override
@@ -78,8 +84,7 @@ class _ServiceHomeState extends State<ServiceHome> {
     final profile = target.profile;
     final access = target.access;
     if (access == StartupAccess.prompt || access == StartupAccess.otp) {
-      return _pick(
-        profile.kind,
+      return _startupFallback(
         profile,
         access == StartupAccess.otp
             ? '请填写本次动态验证码，然后连接。'
@@ -131,6 +136,15 @@ class _ServiceHomeState extends State<ServiceHome> {
     if (!mounted || cancelled()) return;
     _cancelProbe?.call();
     _cancelProbe = null;
+    return _startupFallback(profile, message);
+  }
+
+  Future<void> _startupFallback(ServiceProfile profile, String message) async {
+    // Navigator and ScaffoldMessenger live above the launch surface. Even an
+    // immediate failure must wait for the first visible frame before using them.
+    _awaitingForm = true;
+    await _visible.future;
+    if (!mounted || _opening == null || widget.services.current != null) return;
     if (profile.kind == ServiceKind.local) {
       _chooseAnother();
       notice(context, '暂时无法打开本地音乐，请检查本机存储空间');
@@ -336,10 +350,13 @@ class _ServiceHomeState extends State<ServiceHome> {
 
   @override
   Widget build(BuildContext context) {
+    // Only the connection probe runs offstage, not the picker or home feeds.
+    if (!_visible.isCompleted) return const SizedBox.shrink();
     final services = widget.services;
     final current = services.current;
     if (current == null) {
       if (_opening case final target?) {
+        if (_awaitingForm) return const Scaffold();
         final profile = target.profile;
         return PopScope(
           canPop: false,
@@ -354,8 +371,6 @@ class _ServiceHomeState extends State<ServiceHome> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const BrandMark(size: 72),
-                      const SizedBox(height: 24),
                       Text(
                         '正在打开 ${profile.title}',
                         textAlign: TextAlign.center,

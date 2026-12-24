@@ -74,24 +74,24 @@ class _DriftLaunchState extends State<DriftLaunch>
           waiting: _finished && !snapshot.hasData,
           skip: _finished ? null : () => _motion.value = 1,
         );
-        final destination = _finished ? snapshot.data : null;
-        // Keep a fully painted surface under the first frame of the picker.
-        // Removing the launch layer must not remount the active music session.
+        final reveal = _finished && snapshot.hasData;
+        // Let the session restore while the animation plays, without giving
+        // it focus or remounting it when the launch surface fades away.
         return TweenAnimationBuilder<double>(
           duration: reduced ? Duration.zero : const Duration(milliseconds: 280),
           curve: Curves.easeOut,
-          tween: Tween(end: destination == null ? 0.0 : 1.0),
-          child: destination,
+          tween: Tween(end: reveal ? 1.0 : 0.0),
+          child: snapshot.data,
           builder: (context, opacity, child) => Stack(
             fit: StackFit.expand,
             children: [
-              if (opacity < 1)
-                IgnorePointer(ignoring: child != null, child: splash),
+              if (opacity < 1) IgnorePointer(ignoring: reveal, child: splash),
               if (child != null)
-                Opacity(
+                Visibility(
                   key: const ValueKey('active-session'),
-                  opacity: opacity,
-                  child: child,
+                  visible: reveal,
+                  maintainState: true,
+                  child: Opacity(opacity: opacity, child: child),
                 ),
             ],
           ),

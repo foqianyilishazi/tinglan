@@ -12,11 +12,14 @@ import 'package:openm/core/connections.dart';
 import 'package:openm/core/gateway.dart';
 import 'package:openm/core/server_logins.dart';
 import 'package:openm/core/service.dart';
-import 'package:openm/ui/service_home.dart';
 import 'package:openm/core/library.dart';
 import 'package:openm/core/track.dart';
 import 'package:openm/main.dart';
 import 'package:openm/playback/player.dart';
+import 'package:openm/ui/connection_form.dart';
+import 'package:openm/ui/drift_launch.dart';
+import 'package:openm/ui/service_home.dart';
+import 'package:openm/ui/service_picker.dart';
 import 'package:openm/ui/now_playing.dart';
 import 'package:openm/ui/shell.dart';
 import 'package:openm/ui/listening_feature.dart';
@@ -432,13 +435,16 @@ void main() {
       );
       await tester.pumpWidget(
         OpenM(
-          home: ServiceHome(
-            services: services,
-            player: player,
-            onLeave: player.stop,
+          home: DriftLaunch(
+            initialize: () async => ServiceHome(
+              services: services,
+              player: player,
+              onLeave: player.stop,
+            ),
           ),
         ),
       );
+      await tester.pump(); // Player ready, launch animation still running.
       if (settle) await tester.pumpAndSettle();
     }
 
@@ -450,6 +456,78 @@ void main() {
       requests.clear();
       await boot(tester);
     }
+
+    testWidgets('开场中探测一次，快连接的第一帧直接进入主页', (tester) async {
+      library.rememberService(home, startup: StartupAccess.saved);
+      vault.values[home.key] = login;
+      await boot(tester, settle: false);
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(vault.reads, [home.key]);
+      expect(requests, ['/home/rest/ping.view']);
+      // The permanent Wordmark in the home toolbar is not a launch screen.
+      final launchMark = find.byElementPredicate(
+        (element) =>
+            element.widget is BrandMark &&
+            element.findAncestorWidgetOfExactType<Wordmark>() == null,
+      );
+      expect(find.byType(BrandMark), findsOneWidget);
+      expect(find.byType(Shell, skipOffstage: false), findsNothing);
+      expect(find.byType(ServicePicker, skipOffstage: false), findsNothing);
+
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pump(const Duration(milliseconds: 760));
+      expect(find.byType(Shell), findsOneWidget);
+      expect(launchMark, findsOneWidget);
+      expect(find.textContaining('正在打开'), findsNothing);
+      expect(find.text('选择其他服务'), findsNothing);
+      await tester.pumpAndSettle();
+      expect(launchMark, findsNothing);
+      expect(services.current?.profile.key, home.key);
+      expect(vault.reads, [home.key]);
+      expect(requests, [
+        '/home/rest/ping.view',
+        '/home/rest/getRandomSongs.view',
+      ]);
+      expect(player.playing, isFalse);
+      expect(player.current, isNull);
+    });
+
+    testWidgets('开场中销毁页面，迟到的探测不激活服务或弹出表单', (tester) async {
+      library.rememberService(home, startup: StartupAccess.saved);
+      vault.values[home.key] = login;
+      final response = Completer<http.Response>();
+      await boot(tester, handler: (_) => response.future, settle: false);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(requests, ['/home/rest/ping.view']);
+      await tester.pumpWidget(const SizedBox.shrink());
+      response.complete(
+        http.Response('{"subsonic-response":{"status":"ok"}}', 200),
+      );
+      await tester.pumpAndSettle();
+      expect(services.current, isNull);
+      expect(library.startupTarget?.profile.key, home.key);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('减少动态效果时直接显示登录表单，不读取同地址旧账号', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      library.rememberService(home, startup: StartupAccess.prompt);
+      vault.values[home.key] = login;
+      await boot(tester, settle: false);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(ConnectionForm), findsOneWidget);
+      expect(find.byType(BrandMark), findsNothing);
+      expect(field(1), isEmpty);
+      expect(vault.reads, isEmpty);
+      expect(requests, isEmpty);
+    });
 
     testWidgets('本地库直接打开且不播放，手动切换后重启停留在选服页', (tester) async {
       await boot(tester);
@@ -545,7 +623,15 @@ void main() {
       );
       vault.values[nas.key] = login;
       library.rememberService(nas, startup: StartupAccess.otp);
-      await boot(tester);
+      await boot(tester, settle: false);
+      await tester.pump(const Duration(milliseconds: 900));
+      expect(find.byType(ConnectionForm, skipOffstage: false), findsNothing);
+      expect(vault.reads, isEmpty);
+      await tester.tap(find.byType(BrandMark));
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(ConnectionForm), findsOneWidget);
+      await tester.pumpAndSettle();
       expect(field(1), login.username);
       expect(field(3), isEmpty);
       expect(vault.reads, [nas.key]);
@@ -580,7 +666,17 @@ void main() {
     testWidgets('服务器拒绝访问只尝试一次，允许返回并转入本地音乐', (tester) async {
       library.rememberService(home, startup: StartupAccess.saved);
       vault.values[home.key] = login;
-      await boot(tester, handler: (request) async => http.Response('', 401));
+      await boot(
+        tester,
+        handler: (request) async => http.Response('', 401),
+        settle: false,
+      );
+      await tester.pump(const Duration(milliseconds: 850));
+      expect(requests, ['/home/rest/ping.view']);
+      expect(find.byType(BrandMark), findsOneWidget);
+      expect(find.byType(ConnectionForm, skipOffstage: false), findsNothing);
+      await tester.pumpAndSettle();
+      expect(find.byType(ConnectionForm, skipOffstage: false), findsOneWidget);
       expect(field(0), home.address);
       expect(requests, ['/home/rest/ping.view']);
       expect(vault.reads, [home.key]);
@@ -598,7 +694,14 @@ void main() {
         vault.pending = pending.future;
         if (!reading) pending.complete(login);
         await boot(tester, handler: (_) => response.future, settle: false);
-        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 550));
+        expect(find.text('选择其他服务'), findsNothing);
+        expect(vault.reads, [home.key]);
+        if (reading) await tester.tap(find.byType(BrandMark));
+        await tester.pump(const Duration(milliseconds: 850));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byType(BrandMark), findsNothing);
+        expect(find.text('选择其他服务').hitTestable(), findsOneWidget);
         await tap(tester, find.text('选择其他服务'));
         await tap(tester, find.text('本地音乐'));
         if (reading) pending.complete(login);
