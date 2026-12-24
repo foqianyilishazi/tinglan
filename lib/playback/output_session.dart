@@ -135,7 +135,9 @@ class OutputSession {
     final closing = audio?.close();
     try {
       if (speaker != null && audio != null) {
-        // Do not stop someone else's media after the renderer changed source.
+        // A renderer may change media after the first position query. Recheck
+        // the URI immediately before Stop so a late stop cannot stop the new item.
+        await speaker.position(audio);
         _position = await speaker.position(audio);
         await speaker.stop();
       } else if (_cast != null) {

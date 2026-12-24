@@ -118,7 +118,16 @@ void main() {
     await audio.done.timeout(const Duration(seconds: 2));
     await expectLater(request(audio.uri), throwsA(isA<SocketException>()));
   });
-  for (final mode in ['回到本机', '停止投放', '切换账号', '定位中取消', '设备换歌', '切到重复项', '断网']) {
+  for (final mode in [
+    '回到本机',
+    '停止投放',
+    '切换账号',
+    '定位中取消',
+    '设备换歌',
+    '验证后换歌',
+    '切到重复项',
+    '断网',
+  ]) {
     final resume = mode == '回到本机';
     test('DLNA 模拟设备：$mode', () async {
       final server = await HttpServer.bind(ip, 0);
@@ -126,8 +135,10 @@ void main() {
       final actions = <String>[];
       late Uri uri;
       late OutputSession session;
+      var positionReads = 0;
       final cancelled = mode == '定位中取消';
       final lost = mode == '断网';
+      final verifyBeforeStop = mode == '验证后换歌';
       server.listen((req) async {
         final body = await utf8.decoder.bind(req).join();
         if (req.method == 'GET') {
@@ -149,7 +160,11 @@ void main() {
           if (action == 'Seek') expect(body, contains('00:00:04'));
           if (cancelled && action == 'Seek') unawaited(session.stop());
           if (lost && actions.length > 5) req.response.statusCode = 503;
-          final source = mode == '设备换歌' ? 'other' : uri.toString();
+          final source = verifyBeforeStop && action == 'GetPositionInfo'
+              ? (positionReads++ == 0 ? uri.toString() : 'other')
+              : mode == '设备换歌'
+              ? 'other'
+              : uri.toString();
           req.response.write(
             '<u:${action}Response xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><CurrentTransportState>PLAYING</CurrentTransportState><TrackURI>$source</TrackURI><RelTime>00:00:17</RelTime></u:${action}Response>',
           );
@@ -181,13 +196,18 @@ void main() {
         'SetAVTransportURI',
         'Seek',
         if (!cancelled) 'Play',
-        if (lost) ...[
-          'GetTransportInfo',
+        if (verifyBeforeStop) ...[
           'GetPositionInfo',
-          'GetTransportInfo',
+          'GetPositionInfo',
+        ] else ...[
+          if (lost) ...[
+            'GetTransportInfo',
+            'GetPositionInfo',
+            'GetTransportInfo',
+          ],
+          'GetPositionInfo',
+          if (!lost && mode != '设备换歌') ...['GetPositionInfo', 'Stop'],
         ],
-        'GetPositionInfo',
-        if (!lost && mode != '设备换歌') 'Stop',
       ]);
       expect(player.playing, resume || cancelled);
       expect(
