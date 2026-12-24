@@ -6,7 +6,28 @@
 
 当前源码 **0.2.0+11**，尚未公开发布。查看[新版变化、安装和调试版换签指南](docs/release-0.2.0.md)或[构建与交付记录](docs/delivery.md)。已公开的 [v0.1.7](https://github.com/foqianyilishazi/tinglan/releases/tag/v0.1.7) 是调试版，不能直接用新版正式签名 APK 覆盖。
 
+## 界面预览
+
+在手机上选择 Meting，即可同时搜索网易云、QQ 音乐、汽水音乐和酷狗音乐。每首歌下方都会标明来源。
+
+<p align="center">
+  <a href="docs/preview/services.webp"><img src="docs/preview/services.webp" width="32%" alt="手机端：选择本地音乐或在线服务"></a>
+  <a href="docs/preview/search.webp"><img src="docs/preview/search.webp" width="32%" alt="手机端：Meting 搜索晚风，按歌曲标注四个音源"></a>
+  <a href="docs/preview/player.webp"><img src="docs/preview/player.webp" width="32%" alt="手机端：深色播放页的封面、进度和歌词"></a>
+</p>
+
+在桌面端浏览 Navidrome 曲库时，可以直接用底部播放栏切歌。
+
+[![桌面端：Navidrome 首页、音乐库侧栏、随机推荐和底部播放栏](docs/preview/desktop.webp)](docs/preview/desktop.webp)
+
+以上界面由当前版本的 Flutter 组件渲染，曲目和播放状态为示例数据。点击图片可查看大图。
+
+<details>
+<summary>更多旧版界面示例</summary>
+
 [在线续播](docs/tinglan-resume.png) · [手机首页](docs/tinglan-resume-phone.png) · [桌面播放页](docs/tinglan-player-desktop.png) · [手机播放页](docs/tinglan-player-phone.png) · [桌面播放栏](docs/mode-desktop.png) · [Meting 搜索](docs/tinglan-search.png) · [本地导入](docs/tinglan-empty.png)（Flutter 渲染，示例数据）
+
+</details>
 
 ## 选择音乐来源
 
