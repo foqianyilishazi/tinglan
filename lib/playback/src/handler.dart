@@ -354,7 +354,7 @@ final class PlaybackHandler extends BaseAudioHandler
   /// Resume only when this handler was playing before the interruption.
   Future<void> onInterruption(AudioInterruptionEvent event) async {
     if (event.begin) {
-      _resumeAfterInterruption = playing && !_fadingOut;
+      if (playing) _resumeAfterInterruption = !_fadingOut;
       if (!playing) _cancelFade();
       if (playing) await _pause();
     } else if (_resumeAfterInterruption) {

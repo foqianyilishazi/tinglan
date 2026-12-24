@@ -704,6 +704,16 @@ void main() {
     expect(player.playing, isFalse);
     expect(audio.plays, hasLength(3));
   });
+  test('重复的系统中断开始事件不丢失原恢复意图', () async {
+    final begin = AudioInterruptionEvent(true, AudioInterruptionType.pause);
+    final end = AudioInterruptionEvent(false, AudioInterruptionType.pause);
+    await player.start(songs, 0);
+    await handler.onInterruption(begin);
+    await handler.onInterruption(begin);
+    await handler.onInterruption(end);
+    expect(player.playing, isTrue);
+    expect(audio.plays, hasLength(2));
+  });
 
   test('中断前的自动恢复意图不跨曲目，也不能在停止后恢复', () async {
     final begin = AudioInterruptionEvent(true, AudioInterruptionType.pause);
