@@ -467,10 +467,10 @@ private final class CoverButton: NSButton {
 
   override func draw(_ dirtyRect: NSRect) {
     let bounds = self.bounds
-    NSColor.labelColor.withAlphaComponent(0.08).setFill()
-    NSBezierPath(roundedRect: bounds, xRadius: 11, yRadius: 11).fill()
-
+    let shape = NSBezierPath(roundedRect: bounds, xRadius: 11, yRadius: 11)
     if let image = artwork, image.size.width > 0, image.size.height > 0 {
+      NSColor.labelColor.withAlphaComponent(0.08).setFill()
+      shape.fill()
       let scale = max(
         bounds.width / image.size.width,
         bounds.height / image.size.height
@@ -489,17 +489,15 @@ private final class CoverButton: NSButton {
       return
     }
 
-    if let icon = symbolImage("music.note", pointSize: 20, weight: .medium) {
-      let tinted = icon.tinted(with: NSColor.secondaryLabelColor)
-      let iconSize = tinted.size
-      let drawRect = NSRect(
-        x: (bounds.width - iconSize.width) / 2,
-        y: (bounds.height - iconSize.height) / 2,
-        width: iconSize.width,
-        height: iconSize.height
-      )
-      tinted.draw(in: drawRect)
-    }
+    let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    let gray = dark
+      ? NSColor(srgbRed: 65 / 255, green: 67 / 255, blue: 72 / 255, alpha: 1)
+      : NSColor(srgbRed: 228 / 255, green: 229 / 255, blue: 232 / 255, alpha: 1)
+    gray.setFill()
+    shape.fill()
+    // Allow for the Dock icon's transparent margins so the mark fills half the cover.
+    let inset = bounds.width * 0.19
+    NSApp.applicationIconImage?.draw(in: bounds.insetBy(dx: inset, dy: inset))
   }
 }
 
@@ -770,16 +768,4 @@ private func symbolImage(
   }
   let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
   return base.withSymbolConfiguration(config) ?? base
-}
-
-private extension NSImage {
-  func tinted(with color: NSColor) -> NSImage {
-    let copy = self.copy() as? NSImage ?? self
-    copy.lockFocus()
-    color.set()
-    NSRect(origin: .zero, size: copy.size).fill(using: .sourceAtop)
-    copy.unlockFocus()
-    copy.isTemplate = false
-    return copy
-  }
 }

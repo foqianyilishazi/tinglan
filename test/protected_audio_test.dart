@@ -58,13 +58,28 @@ void main() {
       401: PlaybackIssue.access,
       403: PlaybackIssue.access,
       404: PlaybackIssue.unavailable,
+      408: PlaybackIssue.timeout,
       410: PlaybackIssue.unavailable,
       429: PlaybackIssue.server,
+      500: PlaybackIssue.server,
+      501: PlaybackIssue.server,
+      502: PlaybackIssue.server,
       503: PlaybackIssue.server,
       504: PlaybackIssue.timeout,
     }.entries) {
       status = entry.key;
-      await expectLater(audio.request(), throwsA(_redacted));
+      await expectLater(
+        audio.request(),
+        throwsA(
+          _redacted
+              .having((e) => e.issue, 'issue', entry.value)
+              .having(
+                (e) => e.retryable,
+                'retryable',
+                const {408, 500, 502, 503, 504}.contains(status),
+              ),
+        ),
+      );
       expect(audio.issue, entry.value);
     }
     status = 200;
@@ -180,7 +195,10 @@ void main() {
       final error = http.ClientException('fixture-only', _uri);
       final failed = _Client(() => throw error);
       final source = ProtectedAudio(_uri, _headers, client: () => failed);
-      await expectLater(source.request(), throwsA(_redacted));
+      final connection = _redacted
+          .having((e) => e.issue, 'issue', PlaybackIssue.connection)
+          .having((e) => e.retryable, 'retryable', isTrue);
+      await expectLater(source.request(), throwsA(connection));
       expect(failed.closes, 1);
       expect(source.issue, PlaybackIssue.connection);
 
@@ -189,7 +207,7 @@ void main() {
       );
       final audio = ProtectedAudio(_uri, _headers, client: () => broken);
       final response = await audio.request();
-      await expectLater(response.stream.drain<void>(), throwsA(_redacted));
+      await expectLater(response.stream.drain<void>(), throwsA(connection));
       expect(broken.closes, 1);
       expect(audio.issue, PlaybackIssue.connection);
     },

@@ -225,6 +225,75 @@ class AppStrings {
     ),
   ].join(' · ');
 
+  String get queueTitle =>
+      _t(zhHans: '播放队列', zhHant: '播放佇列', en: 'Play queue', ja: '再生キュー');
+  String get queueEmpty =>
+      _t(zhHans: '队列已清空', zhHant: '佇列已清空', en: 'Queue cleared', ja: 'キューは空です');
+  String get queueLocate => _t(
+    zhHans: '定位当前歌曲',
+    zhHant: '定位目前歌曲',
+    en: 'Find current track',
+    ja: '再生中の曲へ',
+  );
+  String get queueClose =>
+      _t(zhHans: '关闭队列', zhHant: '關閉佇列', en: 'Close queue', ja: 'キューを閉じる');
+  String get queueSearch =>
+      _t(zhHans: '队列内搜索', zhHant: '佇列內搜尋', en: 'Search queue', ja: 'キュー内を検索');
+  String get queueSearchHint => _t(
+    zhHans: '歌名、歌手或专辑',
+    zhHant: '歌名、歌手或專輯',
+    en: 'Title, artist or album',
+    ja: '曲名、アーティスト、アルバム',
+  );
+  String get queueSearchClear =>
+      _t(zhHans: '清空队列搜索', zhHant: '清除佇列搜尋', en: 'Clear search', ja: '検索をクリア');
+  String get queueSearchClose =>
+      _t(zhHans: '关闭队列搜索', zhHant: '關閉佇列搜尋', en: 'Close search', ja: '検索を閉じる');
+  String get queueNoMatch => _t(
+    zhHans: '队列里没有匹配的歌曲',
+    zhHant: '佇列中沒有符合的歌曲',
+    en: 'No matching tracks in the queue.',
+    ja: 'キューに一致する曲がありません',
+  );
+  String get queueActions =>
+      _t(zhHans: '队列操作', zhHant: '佇列操作', en: 'Queue actions', ja: 'キューの操作');
+  String get queueMoveNext => _t(
+    zhHans: '移到下一首',
+    zhHant: '移到下一首',
+    en: 'Move to play next',
+    ja: '次に再生する',
+  );
+  String get queueIsNext =>
+      _t(zhHans: '已排为下一首', zhHant: '已排為下一首', en: 'Up next', ja: '次に再生予定');
+  String get queueRemove => _t(
+    zhHans: '从队列移除',
+    zhHant: '從佇列移除',
+    en: 'Remove from queue',
+    ja: 'キューから削除',
+  );
+  String get queueReorder => _t(
+    zhHans: '拖动排序',
+    zhHant: '拖曳排序',
+    en: 'Drag to reorder',
+    ja: 'ドラッグして並べ替え',
+  );
+  String get queueStop =>
+      _t(zhHans: '停止并清空', zhHant: '停止並清空', en: 'Stop and clear', ja: '停止して消去');
+  String get queueStopTitle => _t(
+    zhHans: '清空播放队列？',
+    zhHant: '清空播放佇列？',
+    en: 'Clear the play queue?',
+    ja: '再生キューを消去しますか？',
+  );
+  String get queueStopWarning => _t(
+    zhHans: '将停止播放并清除当前队列的续播进度。歌曲、歌单和播放历史都会保留。',
+    zhHant: '將停止播放並清除目前佇列的續播進度。歌曲、歌單和播放記錄都會保留。',
+    en: 'Playback will stop and the resume point for this queue will be cleared. Your tracks, playlists and history will stay intact.',
+    ja: '再生を停止し、このキューの再生位置を消去します。曲、プレイリスト、再生履歴は残ります。',
+  );
+
+  String get queueOffline =>
+      _t(zhHans: '离线', zhHant: '離線', en: 'Offline', ja: 'オフライン');
   String get offlineOnly =>
       _t(zhHans: '仅看离线歌曲', zhHant: '僅看離線歌曲', en: 'Offline only', ja: 'オフラインのみ');
   String get noOfflineSongs => _t(
@@ -313,6 +382,44 @@ class AppStrings {
       _t(zhHans: '已缓存', zhHant: '已快取', en: 'Cached', ja: 'キャッシュ済み');
   String get localPlaylists =>
       _t(zhHans: '歌单', zhHant: '歌單', en: 'Playlists', ja: 'プレイリスト');
+
+  String get startupError => _t(
+    zhHans: '启动失败，请检查存储空间和音频服务后重新打开。',
+    zhHant: '啟動失敗，請檢查儲存空間和音訊服務後重新開啟。',
+    en: 'Could not start. Check your storage and audio services, then reopen the app.',
+    ja: '起動できません。ストレージの空き容量とオーディオサービスを確認し、アプリを開き直してください。',
+  );
+
+  // CarPlay uses the same locale as the phone, even before it has a view.
+  String get carRecent =>
+      _t(zhHans: '最近', zhHant: '最近', en: 'Recent', ja: '最近再生した曲');
+  String get carFavorites =>
+      _t(zhHans: '收藏', zhHant: '收藏', en: 'Favorites', ja: 'お気に入り');
+  String get carTrack => _t(zhHans: '歌曲', zhHant: '歌曲', en: 'Track', ja: '曲');
+  String get carChooseLibrary => _t(
+    zhHans: '请在停车后用 iPhone 选择曲库',
+    zhHant: '請在停車後用 iPhone 選擇音樂庫',
+    en: 'When parked, choose a library on iPhone.',
+    ja: '停車後に iPhone でライブラリを選んでください',
+  );
+  String get carEmpty => _t(
+    zhHans: '暂无可离线播放的歌曲',
+    zhHant: '暫無可離線播放的歌曲',
+    en: 'No tracks available offline.',
+    ja: 'オフラインで再生できる曲がありません',
+  );
+  String get carUnavailable => _t(
+    zhHans: '此内容暂不可用',
+    zhHant: '此內容暫時無法使用',
+    en: 'This item is unavailable.',
+    ja: 'この項目は現在利用できません',
+  );
+  String get carStartupError => _t(
+    zhHans: '启动失败，请停车后在 iPhone 上重新打开听澜',
+    zhHant: '啟動失敗，請停車後在 iPhone 上重新開啟聽瀾',
+    en: 'Could not start. When parked, reopen Tinglan on iPhone.',
+    ja: '起動できません。停車後に iPhone で聴瀾を開き直してください',
+  );
 
   // Common actions
   String get cancel =>

@@ -332,47 +332,67 @@ class _CoverState extends State<Cover> {
   @override
   Widget build(BuildContext context) {
     final size = widget.size;
-    final fallback = Sleeve(widget.track.key, size: size);
+    final fallback = DefaultCover(size: size);
     if (_art == null) return fallback;
     final pixels = (size * MediaQuery.devicePixelRatioOf(context))
         .round()
         .clamp(48, 840);
-    return SizedBox.square(
-      dimension: size,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(size > 100 ? 22 : 11),
-        child: FutureBuilder<Uint8List?>(
-          future: _art,
-          builder: (context, snapshot) {
-            final data = snapshot.connectionState == ConnectionState.done
-                ? snapshot.data
-                : null;
-            if (data == null || data.isEmpty) return fallback;
-            return Image.memory(
-              data,
-              width: size,
-              height: size,
-              fit: BoxFit.cover,
-              cacheWidth: pixels,
-              cacheHeight: pixels,
-              excludeFromSemantics: true,
-              errorBuilder: (_, error, stack) => fallback,
-            );
-          },
-        ),
-      ),
+    return FutureBuilder<Uint8List?>(
+      future: _art,
+      builder: (context, snapshot) {
+        final data = snapshot.connectionState == ConnectionState.done
+            ? snapshot.data
+            : null;
+        if (data == null || data.isEmpty) return fallback;
+        return Image.memory(
+          data,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          cacheWidth: pixels,
+          cacheHeight: pixels,
+          excludeFromSemantics: true,
+          frameBuilder: (_, child, frame, _) => frame == null
+              ? fallback
+              : ClipRRect(borderRadius: _coverRadius(size), child: child),
+          errorBuilder: (_, error, stack) => fallback,
+        );
+      },
     );
   }
 }
 
-/// A deterministic record sleeve. Use the same artwork from thumbnail to player.
+BorderRadius _coverRadius(double size) =>
+    BorderRadius.circular(size > 100 ? 22 : 11);
+
+/// Shared by song thumbnails, the full player and the appearance preview.
+class DefaultCover extends StatelessWidget {
+  const DefaultCover({super.key, required this.size});
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: size,
+    height: size,
+    alignment: Alignment.center,
+    decoration: BoxDecoration(
+      borderRadius: _coverRadius(size),
+      color: context.colors.brightness == Brightness.dark
+          ? const Color(0xff414348)
+          : const Color(0xffe4e5e8),
+    ),
+    child: BrandMark(size: size * .5),
+  );
+}
+
+/// Decorative artwork for playlist and collection shortcuts, not song covers.
 class Sleeve extends StatelessWidget {
   const Sleeve(this.id, {super.key, this.size = 50});
   final String id;
   final double size;
   @override
   Widget build(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(size > 100 ? 22 : 11),
+    borderRadius: _coverRadius(size),
     child: CustomPaint(size: Size.square(size), painter: RecordArt.forId(id)),
   );
 }
@@ -383,7 +403,7 @@ class RecordArt extends CustomPainter {
       RecordArt(id.codeUnits.fold(0, (a, b) => (a * 31 + b) & 0x7fffffff));
   List<Color> get colors => swatches[seed % swatches.length];
   final int seed;
-  // PlayerBackdrop uses the same palette when the track has no cover.
+  // PlayerBackdrop also uses these swatches before sampling real artwork.
   static const swatches = [
     [Color(0xff2333be), Color(0xff43bfff), Color(0xffa7fff2)],
     [Color(0xff811758), Color(0xffff6e81), Color(0xffffdeb1)],

@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:openm/core/app_preferences.dart';
 import 'package:openm/core/gateway.dart';
 import 'package:openm/core/library.dart';
+import 'package:openm/core/l10n.dart';
 import 'package:openm/core/track.dart';
 import 'package:openm/playback/player.dart';
 import 'package:openm/ui/audio_quality.dart';
@@ -27,6 +28,8 @@ class _Player extends Fake with ChangeNotifier implements QueuePlayer {
   ];
   @override
   int index = 0;
+  @override
+  int? get nextQueueIndex => index + 1 < tracks.length ? index + 1 : null;
   @override
   Track get current => tracks[index];
   @override
@@ -122,6 +125,29 @@ void main() {
       );
       await tap(find.byTooltip(pause));
       expect(player.playing, isFalse);
+      final labels = tester.element(find.byType(Slider)).l10n;
+      await tap(find.byTooltip(labels.queueTitle));
+      await tap(find.byTooltip(labels.queueSearch));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+      await tester.enterText(find.byType(TextField), 'SKY');
+      await tester.pumpAndSettle();
+      expect(find.byType(FilterChip).hitTestable(), findsOneWidget);
+      expect(find.text('1 / 2').hitTestable(), findsOneWidget);
+      expect(
+        tester.getBottomLeft(find.byType(SongRow)).dy,
+        lessThanOrEqualTo(308),
+      );
+      expect(find.text('Moon').hitTestable(), findsOneWidget);
+      expect(find.byTooltip(labels.queueIsNext), findsOneWidget);
+      tester.view.resetViewInsets();
+      await tap(find.byTooltip(labels.queueSearchClose));
+      await tap(find.byTooltip(labels.queueStop));
+      expect(find.text(labels.queueStopWarning), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tap(find.byTooltip(labels.queueClose));
+      expect(player.playing, isFalse);
+      expect(player.current, _song);
       await tap(find.byTooltip(more));
       expect(find.byType(SongMenu), findsOneWidget);
       await tap(find.text(like));

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/l10n.dart';
 import 'style.dart';
 
 /// App entry only, not a route. The audio session and database start once,
@@ -55,13 +56,13 @@ class _DriftLaunchState extends State<DriftLaunch>
       future: _ready,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
-          return const Scaffold(
+          return Scaffold(
             body: SafeArea(
               child: Center(
                 child: Padding(
-                  padding: EdgeInsets.all(24),
+                  padding: const EdgeInsets.all(24),
                   child: Text(
-                    '启动失败，请检查存储空间和音频服务后重新打开。',
+                    context.l10n.startupError,
                     textAlign: TextAlign.center,
                   ),
                 ),

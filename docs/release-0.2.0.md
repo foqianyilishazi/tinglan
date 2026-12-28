@@ -20,14 +20,18 @@
 
 备份含本地音频、本地收藏和歌单曲目、歌词、播放记录及部分偏好，不含在线条目、连接凭据、缓存、封面或播放队列。需重新配置服务。备份未加密，只恢复自己信任的文件；摘要校验不证明来源。
 
+**Android 车载功能**：Android Auto 的冷启动、离线搜索和系统媒体控制改进属于后续源码变更，不能据此判断上述候选包已包含这些改进。华为 HiCar、百度 CarLife+ 尚未确认独立音乐应用准入，未接入专属入口。详见[分平台验收清单](delivery.md#android-车载验收)。
+
 ## 其他平台
 
 | 平台 | 安装方式与限制 |
 | --- | --- |
-| iOS | `ios-app-store.ipa` 为主应用和小组件签名的 App Store Connect 导出包，未上传，不能直接侧载。请等待 TestFlight 或 App Store 渠道。 |
+| iOS | 此前的 `ios-app-store.ipa` 是主应用和小组件的 App Store Connect 签名导出包，未上传，不能直接侧载。换用 `com.fengshang.openm` 后需重新签名，且无法覆盖旧版。请保留旧应用和曲库备份，等待 TestFlight 或 App Store 渠道。 |
 | macOS | `macos-arm64` 仅适用 Apple Silicon，`macos-universal` 面向 Intel 和 Apple Silicon。`local-adhoc.zip` 仅供本机验证，未公证；不要绕过系统安全提示。正式公证包发布后，解压并将「听澜」拖入「应用程序」。 |
 | Windows x64 | 核对 `Tinglan-0.2.0.11-windows-x64-setup.exe` 后运行安装向导；需要 Microsoft Visual C++ x64 运行库。当前候选包未做 Windows 数字签名，来源不明或系统拦截时停止安装。 |
 | Ubuntu 24.04 amd64 | 在包所在目录执行 `sudo apt install ./Tinglan-0.2.0+11-amd64.deb`，安装后从应用菜单打开听澜。其他发行版尚未验证。 |
+
+**iOS 车载功能**：原生 CarPlay Audio 是后续源码变更，以上旧 IPA 不含本次接入。新包须核对主应用的描述文件和最终签名，并完成[车机和手机联合验收](delivery.md#carplay-audio-验收)，当前不作为已交付功能。
 
 安装前从可信渠道获取 SHA-256 清单。在 macOS 使用 `shasum -a 256 文件名`，Linux 使用 `sha256sum 文件名`，Windows PowerShell 使用 `Get-FileHash 文件名 -Algorithm SHA256`。摘要不一致时不要安装。
 

@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/widgets.dart' show Locale;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:openm/core/app_preferences.dart';
 import 'package:openm/core/library.dart';
 import 'package:openm/core/service.dart';
 import 'package:openm/core/track.dart';
@@ -21,7 +24,7 @@ class _Handler extends BaseAudioHandler with AndroidCatalogHandler {
 }
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
   const car = MethodChannel('app.openm/car-catalog');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -60,6 +63,8 @@ void main() {
     );
     addTearDown(services.leave);
     catalog = services.catalog;
+    addTearDown(catalog.unbindCarPlay);
+    addTearDown(() => messenger.setMockMethodCallHandler(car, null));
     handler = _Handler()..androidCatalog = catalog;
     services.enter(await services.probe(ServiceProfile.local));
   });
@@ -94,10 +99,6 @@ void main() {
     messenger.setMockMethodCallHandler(car, (call) async {
       calls.add(call.method);
       return null;
-    });
-    addTearDown(() {
-      car.setMethodCallHandler(null);
-      messenger.setMockMethodCallHandler(car, null);
     });
     await catalog.bindCarPlay(handler.start);
     expect(calls, ['reload']);
@@ -138,6 +139,162 @@ void main() {
     expect(requests, 0);
   });
 
+  test('车载冷启动只打开允许恢复的本地曲库，取消或改选立即生效', () async {
+    services.leave();
+    db.resumeLastService = false;
+    await catalog.restoreLocalForVehicle();
+    expect(services.current, isNull);
+    db.resumeLastService = true;
+    final pending = catalog.restoreLocalForVehicle();
+    db.clearStartupTarget();
+    await pending;
+    await catalog.restoreLocalForVehicle();
+    expect(services.current, isNull);
+
+    db.rememberService(ServiceProfile.local);
+    await catalog.restoreLocalForVehicle();
+    final opened = services.current!.gateway;
+    await catalog.restoreLocalForVehicle();
+    expect(services.current!.gateway, same(opened));
+    expect(catalog.children('root'), hasLength(4));
+    expect(handler.selected, isNull);
+    expect(requests, 0);
+  });
+
+  test('车载冷启动不自动探测在线曲库或读取已保存的登录', () async {
+    services.leave();
+    const vault = MethodChannel('app.openm/server-logins');
+    var reads = 0;
+    messenger.setMockMethodCallHandler(vault, (call) async {
+      reads++;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(vault, null));
+    final server = ServiceProfile(
+      ServiceKind.webdav,
+      'https://music.example',
+      rememberLogin: true,
+    );
+    for (final access in [
+      StartupAccess.direct,
+      StartupAccess.saved,
+      StartupAccess.prompt,
+    ]) {
+      db.rememberService(server, startup: access);
+      expect(db.startupTarget?.access, access);
+      await catalog.restoreLocalForVehicle();
+      expect(services.current, isNull);
+      expect(catalog.children('root'), isEmpty);
+    }
+    expect(reads, 0);
+    expect(requests, 0);
+  });
+
+  test('CarPlay 四语言与系统语言同步，历史更新不弹回首页，解绑后可重连', () async {
+    final preferences = AppPreferences();
+    addTearDown(preferences.dispose);
+    final dispatcher = binding.platformDispatcher;
+    addTearDown(dispatcher.clearLocalesTestValue);
+    final reloads = <Map>[];
+    messenger.setMockMethodCallHandler(car, (call) async {
+      expect(call.method, 'reload');
+      reloads.add(call.arguments as Map);
+      return null;
+    });
+    Future<void> bind() =>
+        catalog.bindCarPlay(handler.start, preferences: preferences);
+    await bind();
+    await bind();
+    expect(reloads.single['reset'], isTrue);
+    for (final (language, name, titles) in [
+      (AppLanguage.zhHans, '听澜', ['最近', '收藏', '歌单', '离线']),
+      (AppLanguage.zhHant, '聽瀾', ['最近', '收藏', '歌單', '離線']),
+      (
+        AppLanguage.en,
+        'Tinglan',
+        ['Recent', 'Favorites', 'Playlists', 'Offline'],
+      ),
+      (AppLanguage.ja, '聴瀾', ['最近再生した曲', 'お気に入り', 'プレイリスト', 'オフライン']),
+    ]) {
+      preferences.setLanguage(language);
+      await Future<void>.delayed(Duration.zero);
+      final root = await native('children', 'root') as List;
+      expect(root.map((row) => row['title']), titles);
+      expect(reloads.last['reset'], isTrue);
+      final labels = reloads.last['labels'] as Map;
+      expect(labels['title'], name);
+      expect(
+        labels.keys,
+        unorderedEquals([
+          'title',
+          'loading',
+          'choose',
+          'empty',
+          'error',
+          'done',
+        ]),
+      );
+      expect(labels.values, everyElement(isNotEmpty));
+    }
+    expect(reloads, hasLength(4));
+    dispatcher.localesTestValue = const [Locale('en', 'GB')];
+    preferences.setLanguage(AppLanguage.system);
+    await Future<void>.delayed(Duration.zero);
+    expect(reloads.last['labels']['title'], 'Tinglan');
+    dispatcher.localesTestValue = const [Locale('zh', 'TW')];
+    await Future<void>.delayed(Duration.zero);
+    expect(reloads.last['labels']['title'], '聽瀾');
+    db.markPlayed(song);
+    await Future<void>.delayed(Duration.zero);
+    expect(reloads.last['reset'], isFalse);
+    services.leave();
+    await Future<void>.delayed(Duration.zero);
+    expect(reloads.last['reset'], isTrue);
+    expect(await native('children', 'root'), isEmpty);
+
+    reloads.clear();
+    preferences.setLanguage(AppLanguage.en);
+    catalog.unbindCarPlay();
+    await catalog.restoreLocalForVehicle();
+    await Future<void>.delayed(Duration.zero);
+    expect(reloads, isEmpty);
+    expect(await native('children', 'root'), isNull);
+    await bind();
+    expect(reloads.single['reset'], isTrue);
+    expect(await native('children', 'root'), hasLength(4));
+  });
+
+  test('CarPlay 只有实际启动且会话仍匹配才报告成功，不泄露异常', () async {
+    messenger.setMockMethodCallHandler(car, (call) async => null);
+    final started = Completer<void>();
+    final release = Completer<void>();
+    var attempt = 0;
+    await catalog.bindCarPlay((songs, index) async {
+      attempt++;
+      if (attempt == 1) throw StateError(song.path!);
+      if (attempt == 2) return; // Decoder reported a failure without throwing.
+      await handler.start(songs, index);
+      if (attempt == 4) {
+        started.complete();
+        await release.future;
+      }
+    }, started: (track) => identical(track, handler.selected));
+    final folder = (await native('children', 'root') as List).last;
+    final songId =
+        (await native('children', folder['id']) as List).single['id'];
+    expect(await native('play', songId), isFalse);
+    expect(await native('play', songId), isFalse);
+    expect(await native('play', songId), isTrue);
+    final stale = native('play', songId);
+    await started.future;
+    services.leave();
+    release.complete();
+    expect(await stale, isFalse);
+    expect(await native('play', songId), isFalse);
+    expect(attempt, 4);
+    expect(requests, 0);
+  });
+
   test('同服务器不同账号隔离下载，浏览与选播不请求网络', () async {
     final profile = ServiceProfile(
       ServiceKind.subsonic,
@@ -171,16 +328,177 @@ void main() {
     await handler.playFromMediaId(issued.id);
     expect((await catalog.resolve(handler.selected!)).uri, Uri.file(path));
     expect(requests, before);
+    final previous = handler.selected!;
     await enter('bob');
     final after = requests;
     expect(catalog.children(catalog.children('root').last.id), isEmpty);
+    expect(await handler.search('title'), isEmpty);
+    expect(await handler.getMediaItem(issued.id), isNull);
+    handler.selected = null;
+    await handler.playFromSearch('artist');
+    expect(handler.selected, isNull);
     expect(await catalog.select(issued.id, handler.start), false);
     expect(await catalog.quick('offline', handler.start), false);
-    await expectLater(
-      catalog.resolve(handler.selected!),
-      throwsA(isA<MusicError>()),
-    );
+    await expectLater(catalog.resolve(previous), throwsA(isA<MusicError>()));
     expect(requests, after);
+  });
+
+  testWidgets('Android 目录跟随四语言和系统语言，合并刷新、解绑和重新连接', (tester) async {
+    final preferences = AppPreferences();
+    addTearDown(preferences.dispose);
+    final dispatcher = binding.platformDispatcher;
+    addTearDown(dispatcher.clearLocalesTestValue);
+    final notified = <String>[];
+    final labels = <String>[];
+    void bind() =>
+        catalog.bindAndroid(preferences, labels.add, notify: notified.add);
+    addTearDown(catalog.unbindAndroid);
+    bind();
+    bind();
+    expect(labels, ['歌曲']);
+    final list = db.createPlaylist('token=hidden');
+    db.addToPlaylist(list, song);
+    final root = await handler.getChildren(AudioService.browsableRootId);
+    final playlist = (await handler.getChildren(root[2].id)).single;
+    final expected = [
+      AudioService.browsableRootId,
+      AudioService.recentRootId,
+      ...root.map((item) => item.id),
+      playlist.id,
+    ];
+    for (final (language, titles, fallback) in [
+      (AppLanguage.zhHans, ['最近', '收藏', '歌单', '离线'], '歌曲'),
+      (AppLanguage.zhHant, ['最近', '收藏', '歌單', '離線'], '歌曲'),
+      (
+        AppLanguage.en,
+        ['Recent', 'Favorites', 'Playlists', 'Offline'],
+        'Track',
+      ),
+      (AppLanguage.ja, ['最近再生した曲', 'お気に入り', 'プレイリスト', 'オフライン'], '曲'),
+    ]) {
+      preferences.setLanguage(language);
+      final folders = await handler.getChildren(AudioService.browsableRootId);
+      expect(folders.map((it) => it.title), titles);
+      expect(folders.map((it) => it.id), root.map((it) => it.id));
+      expect((await handler.getMediaItem(playlist.id))?.title, titles[2]);
+      expect(labels.last, fallback);
+    }
+    dispatcher.localesTestValue = const [Locale('en', 'GB')];
+    preferences.setLanguage(AppLanguage.system);
+    expect(labels.last, 'Track');
+    dispatcher.localesTestValue = const [Locale('zh', 'TW')];
+    expect(labels.last, '歌曲');
+    expect(catalog.children('root').last.title, '離線');
+    db.markPlayed(song);
+    await tester.pump(const Duration(milliseconds: 249));
+    expect(notified, isEmpty);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(notified, unorderedEquals(expected));
+    notified.clear();
+    services.leave();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(notified, unorderedEquals(expected));
+    expect(await handler.getChildren(playlist.id), isEmpty);
+    notified.clear();
+    preferences.setLanguage(AppLanguage.ja);
+    catalog.unbindAndroid();
+    preferences.setLanguage(AppLanguage.en);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(notified, isEmpty);
+    expect(labels.last, '曲');
+    bind();
+    expect(labels.last, 'Track');
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(notified, unorderedEquals(expected.take(2)));
+    catalog.unbindAndroid();
+    expect(requests, 0);
+  });
+
+  for (final fail in [false, true]) {
+    test('Android 首次浏览、搜索和点播等待同一次初始化，失败=$fail', () async {
+      final ready = Completer<AndroidCatalog?>();
+      final early = _Handler()..androidCatalog = ready.future;
+      var returned = false;
+      final page = early.getChildren(AudioService.browsableRootId)
+        ..whenComplete(() => returned = true);
+      final results = early.search(song.title);
+      final play = early.playFromSearch(song.title);
+      await Future<void>.delayed(Duration.zero);
+      expect(returned, isFalse);
+      expect(early.selected, isNull);
+      ready.complete(fail ? null : catalog);
+      expect(await page, hasLength(fail ? 0 : 4));
+      final matches = await results;
+      expect(matches, hasLength(fail ? 0 : 1));
+      await play;
+      expect(early.selected?.key, fail ? isNull : song.key);
+      expect(requests, 0);
+    });
+  }
+
+  test('Android 媒体浏览器先访问最近播放也能回查和选播', () async {
+    db.markPlayed(song);
+    final recent = await handler.getChildren(AudioService.recentRootId);
+    final id = recent.single.id;
+    expect((await handler.getMediaItem(id))?.title, song.title);
+    await handler.playFromMediaId(id);
+    expect(handler.selected?.key, song.key);
+    expect(requests, 0);
+  });
+
+  test('Android Auto 能按 ID 回查各层目录，切换后不复用旧目录', () async {
+    final list = db.createPlaylist('本地歌单');
+    db.addToPlaylist(list, song);
+    final root = await handler.getChildren(AudioService.browsableRootId);
+    final playlist = (await handler.getChildren(root[2].id)).single;
+    for (final folder in [...root, playlist]) {
+      final item = await handler.getMediaItem(folder.id);
+      expect(item?.title, folder.title);
+      expect(item?.playable, isFalse);
+    }
+    services.enter(await services.probe(ServiceProfile.local));
+    for (final folder in [...root, playlist]) {
+      expect(await handler.getMediaItem(folder.id), isNull);
+    }
+    expect(requests, 0);
+  });
+
+  test('Android Auto 搜索覆盖浏览前 100 首之外，选播复核文件和会话', () async {
+    final dir = Directory.systemTemp.createTempSync('android-search-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final paths = <String>[];
+    for (var i = 1; i <= 101; i++) {
+      final file = makeWave(dir, name: 'Group - Song $i');
+      file.writeAsBytesSync(file.readAsBytesSync()..last = i);
+      paths.add(file.path);
+    }
+    expect((await db.importFiles(paths)).added, 101);
+    final root = await handler.getChildren(AudioService.browsableRootId);
+    final page = await handler.getChildren(root.last.id);
+    expect(page, hasLength(100));
+    expect(page.map((item) => item.title), isNot(contains(song.title)));
+    expect(await handler.search('group'), hasLength(100));
+    final match = (await handler.search(song.title)).single;
+    expect(match.id, matches(RegExp(r'^[a-f0-9]{32}$')));
+    expect((await handler.getMediaItem(match.id))?.title, song.title);
+    await handler.playFromSearch(song.artist);
+    expect(handler.selected?.key, song.key);
+    handler.selected = null;
+    await handler.playFromMediaId(match.id);
+    expect(
+      (await catalog.resolve(handler.selected!)).uri,
+      Uri.file(song.path!),
+    );
+    handler.selected = null;
+    services.enter(await services.probe(ServiceProfile.local));
+    await handler.playFromMediaId(match.id);
+    expect(handler.selected, isNull);
+    final fresh = (await handler.search(song.title)).single;
+    File(song.path!).deleteSync();
+    expect(await handler.getMediaItem(fresh.id), isNull);
+    await handler.playFromMediaId(fresh.id);
+    expect(handler.selected, isNull);
+    expect(requests, 0);
   });
 
   test('四个目录只返回当前文件，用系统媒体 ID 选播，不信任外部路径', () async {

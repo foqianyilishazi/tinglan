@@ -5,18 +5,19 @@ import '../core/track.dart';
 import 'playlist_sort.dart';
 import 'style.dart';
 
+/// Shared by playlist, library and queue views. Normalize once per query.
+bool Function(Track) trackMatcher(String term) {
+  final query = term.trim().toLowerCase();
+  return (song) =>
+      song.title.toLowerCase().contains(query) ||
+      song.artist.toLowerCase().contains(query) ||
+      song.album.toLowerCase().contains(query);
+}
+
 /// Keep occurrence identities and the order of the full, already sorted list.
 List<Track> filterTracks(List<Track> songs, String term) {
-  final query = term.trim().toLowerCase();
-  if (query.isEmpty) return songs;
-  return songs
-      .where(
-        (song) =>
-            song.title.toLowerCase().contains(query) ||
-            song.artist.toLowerCase().contains(query) ||
-            song.album.toLowerCase().contains(query),
-      )
-      .toList(growable: false);
+  if (term.trim().isEmpty) return songs;
+  return songs.where(trackMatcher(term)).toList(growable: false);
 }
 
 /// A local view over a playlist. The row and play-all actions always receive

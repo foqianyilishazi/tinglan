@@ -20,10 +20,12 @@ class PlaybackHistory with WidgetsBindingObserver {
   final Library _library;
   Timer? _timer;
   String? _marked;
+  bool _hasPlayed = false;
 
   void _onUpdate(PlaybackUpdate update) {
     if (_player.current == null || update == PlaybackUpdate.cleared) {
       _marked = null;
+      _hasPlayed = false;
     }
     if (update == PlaybackUpdate.cleared) {
       _timer?.cancel();
@@ -36,7 +38,17 @@ class PlaybackHistory with WidgetsBindingObserver {
       return;
     }
     final state = _player.playbackState.value;
-    if (state.playing && state.processingState == AudioProcessingState.ready) {
+    // Native queues can advance to a different occurrence (even the same
+    // song) directly in buffering, without an intervening load notification.
+    final active =
+        state.playing && state.processingState == AudioProcessingState.ready;
+    if (update == PlaybackUpdate.finished ||
+        state.processingState == AudioProcessingState.loading) {
+      _hasPlayed = false;
+    } else if (active) {
+      _hasPlayed = true;
+    }
+    if (active) {
       _timer ??= Timer.periodic(const Duration(seconds: 15), (_) => _save());
     } else {
       _timer?.cancel();
@@ -50,13 +62,15 @@ class PlaybackHistory with WidgetsBindingObserver {
     final track = _player.current;
     final state = _player.playbackState.value.processingState;
     final ended = finished || state == AudioProcessingState.completed;
-    if (track == null || (!ended && state != AudioProcessingState.ready)) {
+    final buffering = _hasPlayed && state == AudioProcessingState.buffering;
+    if (track == null ||
+        (!ended && !buffering && state != AudioProcessingState.ready)) {
       return;
     }
     final online = currentHistory?.call();
     final position = ended ? Duration.zero : _player.position;
     _write(() {
-      if (_player.playing && !ended && _marked != track.key) {
+      if (_player.playing && !ended && !buffering && _marked != track.key) {
         online?.markPlayed(track);
         _library.markPlayed(track);
         _marked = track.key;

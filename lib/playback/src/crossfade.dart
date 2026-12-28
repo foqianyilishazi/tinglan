@@ -29,7 +29,7 @@ extension _Overlap on PlaybackHandler {
         repeat == RepeatMode.one ||
         repeat == RepeatMode.shuffle ||
         replayGainEnabled ||
-        _fadingOut ||
+        _fade != null ||
         index + 1 >= tracks.length ||
         current.runtimeType != Track ||
         tracks[index + 1].runtimeType != Track) {
@@ -51,7 +51,8 @@ extension _Overlap on PlaybackHandler {
     if (file == null || _fade != null) return;
     final next = tracks[index + 1];
     final path = file(next);
-    if (path == null || file(current!) != _localUri!.toFilePath()) return;
+    final currentPath = _localUri!.toFilePath();
+    if (path == null || file(current!) != currentPath) return;
     final deck = _incoming = createDeck!();
     bool active() => identical(deck, _incoming);
     try {
@@ -64,7 +65,10 @@ extension _Overlap on PlaybackHandler {
       final delay = length - position - span;
       if (delay > Duration.zero) await Future<void>.delayed(delay);
       if (!active()) return;
-      if (file(next) != path || position >= length || _fade != null) {
+      if (file(current!) != currentPath ||
+          file(next) != path ||
+          position >= length ||
+          _fade != null) {
         return _cancelMix();
       }
       final generation = _generation;
@@ -118,8 +122,7 @@ extension _Overlap on PlaybackHandler {
     ++index;
     _wave?.revoke();
     _wave = null;
-    final path = offlineFile!(current!);
-    _localUri = path == null ? null : Uri.file(path);
+    _localUri = _loadedFileUri(0);
     duration = deck.playerEvent.playbackEvent.duration ?? current!.duration;
     _checkpoint = deck.position;
     _positions.add(_checkpoint);

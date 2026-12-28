@@ -6,12 +6,17 @@ import 'data_test.dart' show makeWave;
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart'
+    show BaseCacheManager;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:openm/core/app_preferences.dart';
 import 'package:openm/core/library.dart';
 import 'package:openm/core/music_server.dart';
 import 'package:openm/core/song_pages.dart';
+import 'package:openm/core/service.dart';
 import 'package:openm/core/track.dart';
+import 'package:openm/playback/android_catalog.dart';
 import 'package:openm/playback/history.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -19,7 +24,10 @@ import 'package:openm/playback/player.dart';
 import 'package:openm/playback/src/handler.dart' show PlaybackHandler;
 import 'package:openm/ui/audio_quality.dart';
 import 'package:flutter/material.dart' show MaterialApp, Scaffold;
-import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter/services.dart' show MethodCall, MethodChannel;
+
+// AudioService would otherwise open the platform artwork cache during init.
+class _NoArtwork extends Fake implements BaseCacheManager {}
 
 const local = Track(
   id: '1',
@@ -99,6 +107,13 @@ void main() {
     expect(audio.sources, [file.uri, file.uri]);
     expect(audio.initialPositions.last, mark);
     expect(handler.playing, isFalse);
+    await handler.start([song, song], 0, initialPosition: mark);
+    final applying = handler.applyBands(file.path, [6, 6, 6]);
+    await handler.skipToNext();
+    await applying;
+    expect(handler.index, 1);
+    expect(handler.position, Duration.zero);
+    expect(handler.bands, [0, 0, 0]);
     await handler.stop();
   });
   for (final cancel in [false, true]) {
@@ -144,6 +159,328 @@ void main() {
       }
     });
   }
+  testWidgets('原生预排后缓存路径已变化，不使用新路径替代解码中的文件做淡化', (tester) async {
+    var path = local.path;
+    var created = 0;
+    handler = PlaybackHandler(
+      audio,
+      (song) async => source(song),
+      offlineFile: (song) => song == local ? path : song.path,
+      createDeck: () {
+        created++;
+        return _Audio();
+      },
+    );
+    await handler.start([_third, local, local], 0);
+    path = '/music/replaced.mp3';
+    audio.position = const Duration(seconds: 48);
+    audio.emit(ProcessingState.ready, currentIndex: 1);
+    await tester.pump();
+    handler.setCrossfade(4);
+    await tester.pump(Duration.zero);
+    expect(created, 0);
+    expect(handler.index, 1);
+    await handler.stop();
+  });
+
+  testWidgets('副路预载时当前缓存路径改变，放弃本次淡化', (tester) async {
+    var path = local.path;
+    final pending = Completer<Duration?>();
+    final deck = _Audio()..nextLoad = pending.future;
+    addTearDown(deck.dispose);
+    handler = PlaybackHandler(
+      audio,
+      (song) async => source(song),
+      offlineFile: (song) => song == local ? path : song.path,
+      createDeck: () => deck,
+    );
+    handler.setCrossfade(4);
+    await handler.start(
+      [local, _third],
+      0,
+      initialPosition: const Duration(seconds: 48),
+    );
+    await tester.pump(Duration.zero);
+    expect(deck.sources, [Uri.file(_third.path!)]);
+    path = '/music/replaced.mp3';
+    pending.complete(minute);
+    await tester.pump();
+    expect(deck.plays, isEmpty);
+    expect(deck.disposed, isTrue);
+    expect([handler.index, audio.volume], [0, 1]);
+    await handler.stop();
+  });
+
+  testWidgets('副路接管时缓存路径已变化，不把新路径当作当前文件继续淡化', (tester) async {
+    var path = local.path;
+    final decks = <_Audio>[];
+    handler = PlaybackHandler(
+      audio,
+      (song) async => source(song),
+      offlineFile: (song) => path,
+      createDeck: () {
+        final deck = _Audio();
+        decks.add(deck);
+        return deck;
+      },
+    );
+    handler.setCrossfade(4);
+    const mark = Duration(seconds: 48);
+    await handler.start([local, local, local], 0, initialPosition: mark);
+    await tester.pump(Duration.zero);
+    final second = decks.single;
+    expect(second.plays, hasLength(1));
+    path = '/music/replaced.mp3';
+    second.position = const Duration(seconds: 2);
+    audio.emit(ProcessingState.completed);
+    await tester.pump();
+    expect(handler.index, 1);
+    expect(handler.position, second.position);
+    await handler.seek(mark);
+    await tester.pump(const Duration(milliseconds: 40));
+    final level = second.volume;
+    await handler.stop();
+    await second.dispose();
+    expect(decks, hasLength(1));
+    expect(level, 1);
+  });
+
+  testWidgets('原生换曲后开启交叉淡化，连续两次交接不重播、不丢进度', (tester) async {
+    final second = _Audio(), third = _Audio();
+    final decks = [second, third].iterator;
+    handler = PlaybackHandler(
+      audio,
+      (song) async {
+        resolved.add(song);
+        return source(song);
+      },
+      offlineFile: (song) => song.path,
+      createDeck: () {
+        decks.moveNext();
+        return decks.current;
+      },
+    );
+    await handler.setVolume(.6);
+    await handler.start([_third, local, local, local], 0);
+    expect(audio.run, hasLength(4));
+    audio.position = const Duration(seconds: 48);
+    audio.emit(ProcessingState.ready, currentIndex: 1);
+    await tester.pump();
+    expect(handler.index, 1);
+    handler.setCrossfade(4);
+    await tester.pump(Duration.zero);
+    expect(audio.run, hasLength(2));
+    expect(second.plays, hasLength(1));
+    expect([audio.volume, second.volume], [.3, .3]);
+
+    second.position = const Duration(seconds: 2);
+    audio.emit(ProcessingState.completed, currentIndex: 1);
+    await tester.pump();
+    expect(audio.disposed, isTrue);
+    expect(handler.playbackState.value.queueIndex, 2);
+    expect(handler.position, second.position);
+    expect(second.volume, .6);
+    second.position = const Duration(seconds: 48);
+    await tester.pump(const Duration(seconds: 43));
+    expect([second.volume, third.volume], [.3, .3]);
+    third.position = const Duration(seconds: 2);
+    second.emit(ProcessingState.completed);
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(second.disposed, isTrue);
+    expect(handler.playbackState.value.queueIndex, 3);
+    expect(handler.position, third.position);
+    expect(third.volume, .6);
+    expect(third.plays, hasLength(1));
+    expect(resolved, [_third]);
+    await handler.stop();
+    await third.dispose();
+  });
+
+  const nearEnd = Duration(seconds: 48);
+  Future<_Audio> startWithFades() async {
+    final deck = _Audio();
+    addTearDown(deck.dispose);
+    handler = PlaybackHandler(
+      audio,
+      (song) async => source(song),
+      offlineFile: (song) => song.path,
+      createDeck: () => deck,
+    );
+    handler.setCrossfade(4);
+    handler.setSmooth(true);
+    await handler.start([local, local], 0, initialPosition: nearEnd);
+    return deck;
+  }
+
+  for (final action in ['再次点按', '系统继续', '淡入结束', '淡入中关闭渐变']) {
+    testWidgets('$action后仍按当前进度安排交叉淡化', (tester) async {
+      final deck = await startWithFades();
+      if (action.startsWith('淡入')) await handler.pause();
+      final fade = handler.manualToggle();
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(deck.plays, isEmpty);
+      if (action == '再次点按') await handler.manualToggle();
+      if (action == '系统继续') await handler.play();
+      if (action == '淡入中关闭渐变') handler.setSmooth(false);
+      await tester.pump(const Duration(milliseconds: 160));
+      await fade;
+      expect(handler.playing, isTrue);
+      expect(handler.position, nearEnd);
+      expect(deck.plays, hasLength(1));
+      expect([audio.volume, deck.volume], [.5, .5]);
+      await handler.stop();
+      await tester.pump(const Duration(milliseconds: 40));
+    });
+  }
+
+  testWidgets('手动淡出完成后保持暂停，不重启交叉淡化', (tester) async {
+    final deck = await startWithFades();
+    final fade = handler.manualToggle();
+    await tester.pump(const Duration(seconds: 1));
+    await fade;
+    expect(handler.playing, isFalse);
+    expect(audio.plays, hasLength(1));
+    expect(deck.sources, isEmpty);
+    expect(audio.volume, 1);
+    await handler.stop();
+  });
+
+  for (final (action, cancel) in [
+    ('再次点按', () => handler.manualToggle()),
+    ('耳机断开', () => handler.onBecomingNoisy()),
+    ('停止', () => handler.stop()),
+  ]) {
+    testWidgets('淡入中$action，不抢播或启动交叉淡化', (tester) async {
+      final deck = await startWithFades();
+      await handler.pause();
+      final fade = handler.manualToggle();
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(handler.playing, isTrue);
+      await cancel();
+      await tester.pump(const Duration(seconds: 1));
+      await fade;
+      expect(handler.playing, isFalse);
+      expect(audio.plays, hasLength(2));
+      expect(deck.sources, isEmpty);
+      expect(audio.volume, 1);
+    });
+  }
+
+  testWidgets('队列编辑会取消已开始的淡化，不让旧副路继续解码', (tester) async {
+    final deck = _Audio();
+    final pending = Completer<Duration?>();
+    deck.nextLoad = pending.future;
+    handler = PlaybackHandler(
+      audio,
+      (song) async => source(song),
+      offlineFile: (song) => song.path,
+      createDeck: () => deck,
+    );
+    handler.setCrossfade(4);
+    await handler.start(
+      [local, local],
+      0,
+      initialPosition: const Duration(seconds: 48),
+    );
+    await tester.pump(Duration.zero);
+    expect(deck.sources, [Uri.file(local.path!)]);
+    expect(
+      deck.playerEvent.playbackEvent.processingState,
+      ProcessingState.loading,
+    );
+
+    await handler.enqueue(remote, next: true);
+    expect(deck.disposed, isTrue);
+    pending.complete(minute);
+    await tester.pump();
+    expect(deck.plays, isEmpty);
+    expect(handler.current, local);
+    expect(handler.index, 0);
+    await handler.stop();
+  });
+
+  testWidgets('下一项预解析被队列编辑替换后，旧 Future 不污染自动切歌', (tester) async {
+    const oldNext = Track(
+      id: 'old-next',
+      title: '旧下一项',
+      artist: '乙',
+      source: MusicSource.netease,
+    );
+    const replacement = Track(
+      id: 'replacement',
+      title: '新下一项',
+      artist: '丙',
+      source: MusicSource.netease,
+    );
+    final pending = Completer<Playable>();
+    final resolved = <Track>[];
+    Playable playable(Track song) =>
+        (uri: Uri.parse('https://audio.invalid/${song.id}'), duration: minute);
+    handler = PlaybackHandler(audio, (song) {
+      resolved.add(song);
+      return song == oldNext ? pending.future : Future.value(playable(song));
+    }, prepareAhead: const Duration(minutes: 2));
+    await handler.start([remote, oldNext], 0);
+    await tester.pump(Duration.zero);
+    expect(resolved, contains(oldNext));
+
+    await handler.enqueue(replacement, next: true);
+    await tester.pump(Duration.zero);
+    pending.complete(playable(oldNext));
+    await tester.pump();
+    expect(handler.current, remote);
+    expect(audio.sources, [Uri.parse('https://audio.invalid/${remote.id}')]);
+
+    audio.emit(ProcessingState.completed);
+    await tester.pump();
+    expect(handler.current, replacement);
+    expect(audio.sources, [
+      Uri.parse('https://audio.invalid/${remote.id}'),
+      Uri.parse('https://audio.invalid/${replacement.id}'),
+    ]);
+    await handler.stop();
+  });
+
+  testWidgets('切换服务后同 ID 的下一首只复用新服务预解析，旧结果迟到无效', (tester) async {
+    const other = Track(
+      id: '1',
+      title: '另一服务',
+      artist: '丙',
+      source: MusicSource.tencent,
+    );
+    final old = Completer<Playable>();
+    final fresh = Uri.https('audio.invalid', '/new');
+    handler = PlaybackHandler(audio, (song) async {
+      resolved.add(song);
+      if (song == remote) return old.future;
+      if (song == other) return (uri: fresh, duration: minute);
+      return source(song);
+    }, prepareAhead: minute);
+    await handler.start(songs, 0);
+    await tester.pump(Duration.zero);
+    expect(resolved, songs);
+    audio.emit(ProcessingState.completed);
+    await tester.pump();
+    expect(handler.busy, isTrue);
+    await handler.endSession();
+    await handler.start([local, other], 0);
+    await tester.pump(Duration.zero);
+    expect(resolved, [local, remote, local, other]);
+    old.complete(source(remote));
+    await tester.pump();
+    expect(handler.current, local);
+    audio.emit(ProcessingState.completed);
+    await tester.pump();
+    expect(handler.current, other);
+    expect(resolved, hasLength(4));
+    expect(audio.sources, [
+      Uri.file(local.path!),
+      Uri.file(local.path!),
+      fresh,
+    ]);
+    await handler.stop();
+  });
+
   test('离线原生队列从选中项预排，重复曲目切换同步系统索引且不重新加载', () async {
     handler = PlaybackHandler(audio, (song) async {
       resolved.add(song);
@@ -170,6 +507,37 @@ void main() {
     await flush();
     expect(handler.playing, isFalse);
     expect(handler.index, 2);
+  });
+
+  test('原生换曲沿用旧时钟：等长重复项不发布上一首结尾，定位仍然生效', () async {
+    handler = PlaybackHandler(
+      audio,
+      (song) async => source(song),
+      offlineFile: (song) => song.path,
+    );
+    await handler.start([local, local], 0);
+    audio.emit(
+      ProcessingState.ready,
+      currentIndex: 0,
+      duration: local.duration,
+    );
+    await flush();
+    final positions = <Duration>[];
+    final sub = handler.positionStream.listen(positions.add);
+    addTearDown(sub.cancel);
+    audio.advanceWithOldClock(1, local.duration!);
+    await flush();
+    expect(handler.index, 1);
+    expect(handler.playbackState.value.updatePosition, Duration.zero);
+    expect(positions.last, Duration.zero);
+    audio.advanceWithOldClock(1, local.duration!);
+    await flush();
+    expect(handler.position, Duration.zero);
+    await handler.seek(const Duration(seconds: 8));
+    expect(handler.position.inSeconds, 8);
+    expect(handler.playbackState.value.updatePosition.inSeconds, 8);
+    expect(audio.plays, hasLength(1));
+    await handler.stop();
   });
 
   test('插播裁掉预排项，切换到未缓存歌曲不提前解析，单曲循环不预排', () async {
@@ -239,6 +607,56 @@ void main() {
     expect(audio.volume, 1);
     await player.skipToNext();
     expect(audio.volume, .9);
+  });
+
+  testWidgets('淡化中开启 ReplayGain 撤销副路，异常标签和音量不破坏限幅', (tester) async {
+    Track song(Map<String, Object> tags) => Track(
+      id: local.id,
+      title: local.title,
+      artist: local.artist,
+      path: local.path,
+      duration: local.duration,
+      replayGain: ReplayGain.parse(tags),
+    );
+    final deck = _Audio();
+    handler = PlaybackHandler(
+      audio,
+      (song) async => source(song),
+      offlineFile: (song) => song.path,
+      createDeck: () => deck,
+    );
+    handler.setCrossfade(4);
+    await handler.setVolume(.4);
+    await handler.start(
+      [
+        song({'trackGain': 60, 'trackPeak': -1, 'albumPeak': 16}),
+        song({'trackGain': 'Infinity', 'albumGain': 6, 'albumPeak': 16}),
+        song({'trackGain': double.nan, 'albumGain': -61}),
+      ],
+      0,
+      initialPosition: const Duration(seconds: 48),
+    );
+    await tester.pump(Duration.zero);
+    expect([audio.volume, deck.volume], [.2, .2]);
+    await handler.setReplayGainEnabled(true);
+    expect(deck.disposed, isTrue);
+    deck.plays.single.completeError(StateError('cancelled'));
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(handler.error, isNull);
+    expect(audio.volume, closeTo(.798105, .000001)); // +6 dB maximum
+    await handler.setVolume(double.nan);
+    await handler.setVolume(double.infinity);
+    expect(handler.volume, .4);
+    await handler.setVolume(2);
+    expect([handler.volume, audio.volume], [1, 1]);
+    await handler.skipToNext();
+    expect(audio.volume, 1 / 16);
+    await handler.setVolume(-1);
+    await handler.skipToNext();
+    expect(audio.volume, 0);
+    await handler.toggleMute();
+    expect(audio.volume, 1);
+    await handler.stop();
   });
 
   test('手动渐变不更改用户音量，静音和切歌撤销旧渐变', () async {
@@ -456,6 +874,136 @@ void main() {
     }
   });
 
+  test('缓冲时退到后台、暂停和退出服务同步保存在线与离线断点', () async {
+    final home = Directory.systemTemp.createTempSync('openm-buffering-');
+    addTearDown(() => home.deleteSync(recursive: true));
+    final db = Library.open(home);
+    addTearDown(db.dispose);
+    db.cacheTrack(
+      remote,
+      (File(db.cachePath(remote))..writeAsBytesSync([1])).path,
+    );
+    final online = db.openHistory('session', (song) => song.key == remote.key);
+    final history = PlaybackHistory(handler, db, currentHistory: () => online);
+    addTearDown(history.dispose);
+    void check(int seconds) {
+      expect(db.bookmark?.position.inSeconds, seconds);
+      expect(online.resume.read()?.position.inSeconds, seconds);
+    }
+
+    await player.start([remote, remote], 1);
+    audio.tick(const Duration(seconds: 16));
+    await flush();
+    audio.emit(ProcessingState.buffering);
+    await flush();
+    expect(player.buffering, isTrue);
+    expect(handler.playbackState.value.updatePosition, player.position);
+    check(16);
+    audio.position = const Duration(seconds: 17);
+    history.didChangeAppLifecycleState(AppLifecycleState.inactive);
+    check(17);
+    audio.position = const Duration(seconds: 18);
+    await handler.onBecomingNoisy();
+    expect(handler.playbackState.value.updatePosition, player.position);
+    check(18);
+    await handler.play();
+    audio.emit(ProcessingState.buffering);
+    await flush();
+    audio.position = const Duration(seconds: 19);
+    await handler.endSession();
+    check(19);
+    expect(db.bookmark?.index, 1);
+    expect(online.resume.read()?.index, 1);
+    expect(online.recent.single.key, remote.key);
+  });
+
+  test('原生换曲沿用旧时钟：更长的下一首不继承前曲的在线和离线断点', () async {
+    final home = Directory.systemTemp.createTempSync('openm-clock-');
+    addTearDown(() => home.deleteSync(recursive: true));
+    final db = Library.open(home);
+    addTearDown(db.dispose);
+    const length = Duration(seconds: 12);
+    const next = Track(
+      id: '2',
+      title: '下一首',
+      artist: '甲',
+      duration: minute,
+      source: MusicSource.netease,
+    );
+    for (final song in [remote, next]) {
+      final copy = File(db.cachePath(song))..writeAsBytesSync([1]);
+      db.cacheTrack(song, copy.path);
+    }
+    final online = db.openHistory(
+      'session',
+      (song) => song.source == remote.source,
+    );
+    handler = PlaybackHandler(
+      audio,
+      (song) async => (uri: Uri.file(db.cachePath(song)), duration: length),
+      offlineFile: db.cachePath,
+    );
+    final history = PlaybackHistory(handler, db, currentHistory: () => online);
+    addTearDown(history.dispose);
+    await handler.start([remote, next], 0);
+    audio.emit(ProcessingState.ready, currentIndex: 0, duration: length);
+    await flush();
+    audio.advanceWithOldClock(1, minute);
+    await flush();
+    expect(db.bookmark?.index, 1);
+    expect(db.bookmark?.position, Duration.zero);
+    expect(online.resume.read()?.index, 1);
+    expect(online.resume.read()?.position, Duration.zero);
+    history.didChangeAppLifecycleState(AppLifecycleState.inactive);
+    expect(db.bookmark?.position, Duration.zero);
+    expect(online.recent.first.key, next.key);
+    audio.position = const Duration(milliseconds: 2700);
+    audio.emit(ProcessingState.ready, currentIndex: 1, duration: minute);
+    await flush();
+    await handler.pause();
+    expect(db.bookmark?.position, audio.position);
+    expect(online.resume.read()?.position, audio.position);
+  });
+
+  test('原生预排项只有缓冲、从未就绪时不写入历史或覆盖续播', () async {
+    final home = Directory.systemTemp.createTempSync('openm-unplayed-');
+    addTearDown(() => home.deleteSync(recursive: true));
+    final db = Library.open(home);
+    addTearDown(db.dispose);
+    const other = Track(
+      id: '2',
+      title: '下一首',
+      artist: '甲',
+      source: MusicSource.netease,
+    );
+    for (final song in [remote, other]) {
+      db.cacheTrack(
+        song,
+        (File(db.cachePath(song))..writeAsBytesSync([1])).path,
+      );
+    }
+    final online = db.openHistory(
+      'session',
+      (song) => song.source == remote.source,
+    );
+    handler = PlaybackHandler(
+      audio,
+      (song) async => (uri: Uri.file(db.cachePath(song)), duration: minute),
+      offlineFile: db.cachePath,
+    );
+    final history = PlaybackHistory(handler, db, currentHistory: () => online);
+    addTearDown(history.dispose);
+    await handler.start([remote, other], 0);
+    expect(audio.run, hasLength(2));
+    audio.emit(ProcessingState.buffering, currentIndex: 1);
+    await flush();
+    expect(handler.current, other);
+    await handler.endSession();
+    expect(online.recent.single.key, remote.key);
+    expect(online.resume.read()?.index, 0);
+    expect(db.bookmark?.index, 0);
+  });
+
   test('成功播放才记录在线历史，退出保留进度，清空队列不抹掉独立离线书签', () async {
     final home = Directory.systemTemp.createTempSync('openm-online-');
     addTearDown(() => home.deleteSync(recursive: true));
@@ -659,6 +1207,351 @@ void main() {
     expect(resolved, [remote, local, remote]);
   });
 
+  group('Android 车载系统媒体', () {
+    late AndroidCatalog catalog;
+    late Track song;
+    late Completer<AndroidCatalog?> ready;
+    setUp(() async {
+      final dir = Directory.systemTemp.createTempSync('vehicle-controls-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final library = Library.open(dir);
+      addTearDown(library.dispose);
+      await library.importFiles([makeWave(dir).path]);
+      song = library.tracks.single;
+      final services = AndroidConnections(
+        library,
+        client: () => MockClient((_) async => fail('不应请求网络')),
+      );
+      addTearDown(services.leave);
+      services.enter(await services.probe(ServiceProfile.local));
+      catalog = services.catalog;
+      ready = Completer<AndroidCatalog?>();
+      handler.androidCatalog = ready.future;
+      handler.updateAndroidTrackLabel('Track');
+      resolve = catalog.resolve;
+    });
+
+    // AudioService.init is process-wide. Exercise the real plugin callbacks
+    // once, with only the native ends of its two channels replaced.
+    test('插件通道从首次浏览到系统控制和停止，共用脱敏队列', () async {
+      const client = MethodChannel(
+        'com.ryanheise.audio_service.client.methods',
+      );
+      const channel = MethodChannel(
+        'com.ryanheise.audio_service.handler.methods',
+      );
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final refreshed = Completer<void>();
+      String? watch;
+      final sent = <MethodCall>[];
+      Future<dynamic> native(
+        String method, [
+        Map<String, Object?> args = const {},
+      ]) async {
+        final reply = await messenger.handlePlatformMessage(
+          channel.name,
+          channel.codec.encodeMethodCall(MethodCall(method, args)),
+          null,
+        );
+        return channel.codec.decodeEnvelope(reply!);
+      }
+
+      dynamic last(String method, String key) =>
+          sent.lastWhere((call) => call.method == method).arguments[key];
+      late Future<dynamic> first;
+      messenger.setMockMethodCallHandler(client, (call) async {
+        sent.add(call);
+        // Android can flush requests before configure returns to the builder.
+        first = native('getChildren', {
+          'parentMediaId': 'root',
+          'options': null,
+        });
+        return null;
+      });
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        sent.add(call);
+        if (call.method == 'notifyChildrenChanged' &&
+            call.arguments['parentMediaId'] == watch &&
+            !refreshed.isCompleted) {
+          refreshed.complete();
+        }
+        return null;
+      });
+      addTearDown(() {
+        channel.setMethodCallHandler(null);
+        messenger.setMockMethodCallHandler(client, null);
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+      await AudioService.init(
+        builder: () => handler,
+        config: playbackServiceConfig,
+        cacheManager: _NoArtwork(),
+      );
+      final config = last('configure', 'config');
+      expect(
+        config['androidBrowsableRootExtras']['android.media.browse.SEARCH_SUPPORTED'],
+        isTrue,
+      );
+      expect(config['fastForwardInterval'], 10000);
+      expect(config['rewindInterval'], 10000);
+      final prefs = AppPreferences()..setLanguage(AppLanguage.en);
+      addTearDown(prefs.dispose);
+      catalog.bindAndroid(prefs, handler.updateAndroidTrackLabel);
+      addTearDown(catalog.unbindAndroid);
+      ready.complete(catalog);
+      final root = (await first)['children'] as List;
+      expect(root.last['title'], 'Offline');
+      expect(root.last['playable'], isFalse);
+      final folder = root.last['id'];
+      final page = await native('getChildren', {'parentMediaId': folder});
+      final item = page['children'].single;
+      expect(item['playable'], isTrue);
+      final byId = {'mediaId': item['id']};
+      expect((await native('getMediaItem', byId))['mediaItem'], item);
+      final query = {
+        'query': song.artist,
+        'extras': {'ignored': secret},
+      };
+      expect((await native('search', query))['mediaItems'].single, item);
+      expect(item.toString(), isNot(contains(song.path!)));
+      expect(item['id'], matches(RegExp(r'^[a-f0-9]{32}$')));
+      expect(audio.plays, isEmpty);
+
+      // Ignore the initial notification emitted by the plugin on subscribe.
+      await flush();
+      watch = folder;
+      sent.clear();
+      prefs.setLanguage(AppLanguage.ja);
+      await refreshed.future.timeout(const Duration(seconds: 3));
+      expect(
+        sent
+            .where((c) => c.method == 'notifyChildrenChanged')
+            .map((c) => c.arguments['parentMediaId']),
+        containsAll(['root', 'recent', folder]),
+      );
+      await native('playFromMediaId', {'mediaId': song.path});
+      expect(audio.plays, isEmpty);
+      await native('playFromMediaId', byId);
+      await flush();
+      final queue = last('setQueue', 'queue');
+      expect(queue.single['id'], matches(RegExp(r'^[a-f0-9]{32}$')));
+      expect(last('setMediaItem', 'mediaItem')['id'], queue.single['id']);
+      final state = last('setState', 'state');
+      expect(state['queueIndex'], 0);
+      expect(state['playing'], isTrue);
+      expect(
+        state['systemActions'],
+        containsAll([
+          MediaAction.seek.index,
+          MediaAction.fastForward.index,
+          MediaAction.rewind.index,
+          MediaAction.skipToQueueItem.index,
+          MediaAction.playFromSearch.index,
+          MediaAction.playFromMediaId.index,
+        ]),
+      );
+      await native('click', {'button': MediaButton.media.index});
+      await native('seek', {'position': 375000});
+      await flush();
+      expect(last('setState', 'state')['updatePosition'], 375);
+      await native('fastForward');
+      expect(player.position, song.duration);
+      await native('rewind');
+      expect(player.position, Duration.zero);
+      expect(player.playing, isFalse);
+      await native('playFromSearch', query);
+      expect(audio.sources, List.filled(2, Uri.file(song.path!)));
+      await native('onNotificationDeleted');
+      await flush();
+      expect(last('setQueue', 'queue'), isEmpty);
+      expect(last('setState', 'state')['playing'], isFalse);
+      expect(sent.where((call) => call.method == 'stopService'), hasLength(1));
+      final outgoing = sent.map((call) => call.arguments).join();
+      expect(outgoing, isNot(contains(song.path!)));
+      expect(outgoing, isNot(contains(secret)));
+    });
+
+    test('点播等待期间的暂停、停止、中断、输出断开、退出使旧命令失效', () async {
+      final id = catalog.search(song.title).single.id;
+      for (final cancel in [
+        handler.pause,
+        handler.stop,
+        handler.onBecomingNoisy,
+        handler.endSession,
+        () => handler.onInterruption(
+          AudioInterruptionEvent(true, AudioInterruptionType.pause),
+        ),
+      ]) {
+        for (final byId in [true, false]) {
+          final pending = Completer<AndroidCatalog?>();
+          handler.androidCatalog = pending.future;
+          final play = byId
+              ? handler.playFromMediaId(id)
+              : handler.playFromSearch(song.title);
+          final lookup = handler.getMediaItem(id);
+          await cancel();
+          pending.complete(catalog);
+          await play;
+          await handler.onInterruption(
+            AudioInterruptionEvent(false, AudioInterruptionType.pause),
+          );
+          expect((await lookup)?.title, song.title);
+          expect(player.current, isNull);
+          expect(audio.sources, isEmpty);
+          expect(audio.plays, isEmpty);
+        }
+      }
+    });
+
+    test('手机选歌优先于等待中的点播，不影响并发浏览和搜索', () async {
+      final play = handler.playFromSearch(song.title);
+      final browse = handler.getChildren(AudioService.browsableRootId);
+      final search = handler.search(song.artist);
+      resolve = (track) async => source(track);
+      await player.start([local], 0);
+      ready.complete(catalog);
+      await play;
+      expect(await browse, hasLength(4));
+      expect((await search).single.title, song.title);
+      expect(player.current, same(local));
+      expect(audio.sources, [Uri.file(local.path!)]);
+      expect(audio.plays, hasLength(1));
+    });
+
+    test('快进快退基于当前进度并限制在曲内，暂停时不触发播放', () async {
+      ready.complete(catalog);
+      await handler.fastForward();
+      await handler.rewind();
+      expect(handler.mediaItem.value, isNull);
+      resolve = (track) async => source(track);
+      await player.start([local, local], 0);
+      expect(
+        handler.playbackState.value.systemActions,
+        containsAll([MediaAction.fastForward, MediaAction.rewind]),
+      );
+      audio.position = const Duration(seconds: 7);
+      await handler.fastForward();
+      expect(player.position, const Duration(seconds: 17));
+      await handler.pause();
+      await handler.rewind();
+      expect(
+        handler.playbackState.value.updatePosition,
+        const Duration(seconds: 7),
+      );
+      await handler.rewind();
+      expect(player.position, Duration.zero);
+      await handler.seek(const Duration(seconds: 48));
+      await handler.fastForward();
+      expect(player.position, local.duration);
+      expect(player.index, 0);
+      expect(player.playing, isFalse);
+      expect(audio.plays, hasLength(1));
+      await handler.stop();
+      expect(
+        handler.playbackState.value.systemActions,
+        isNot(contains(MediaAction.fastForward)),
+      );
+    });
+
+    test('点播、按键和手机共用队列，暂停后输出断开不恢复', () async {
+      var selections = 0;
+      handler.addListener(() {
+        if (handler.playbackState.value.processingState ==
+            AudioProcessingState.loading) {
+          selections++;
+        }
+      });
+      final first = handler.playFromSearch(song.artist);
+      final last = handler.playFromMediaId(
+        catalog.search(song.title).single.id,
+      );
+      ready.complete(catalog);
+      await Future.wait([first, last]);
+      expect(selections, 1);
+      expect(audio.sources, [Uri.file(song.path!)]);
+      expect(audio.plays, hasLength(1));
+      expect(player.current?.key, song.key);
+      expect(
+        handler.playbackState.value.systemActions,
+        containsAll([
+          MediaAction.playFromMediaId,
+          MediaAction.playFromSearch,
+          MediaAction.playPause,
+          MediaAction.seek,
+          MediaAction.skipToQueueItem,
+        ]),
+      );
+      await handler.click();
+      expect(player.playing, isFalse);
+      await handler.click();
+      expect(player.playing, isTrue);
+      final begin = AudioInterruptionEvent(true, AudioInterruptionType.pause);
+      final end = AudioInterruptionEvent(false, AudioInterruptionType.pause);
+      await handler.onInterruption(begin);
+      await handler.onInterruption(end);
+      await handler.onInterruption(end);
+      expect(audio.plays, hasLength(3));
+      await handler.onInterruption(begin);
+      await handler.onBecomingNoisy();
+      await handler.onInterruption(end);
+      expect(handler.playbackState.value.playing, isFalse);
+      expect(audio.plays, hasLength(3));
+      await handler.stop();
+      expect(handler.queue.value, isEmpty);
+      expect(handler.mediaItem.value, isNull);
+    });
+
+    test('系统队列按位置切换重复歌曲，语言更新保留匿名 ID、进度与暂停状态', () async {
+      ready.complete(catalog);
+      const hidden = Track(
+        id: 'private',
+        title: '/private/name',
+        artist: 'Bearer test',
+        album: 'token=test',
+        path: '/private/file',
+        duration: minute,
+      );
+      resolve = (track) async => source(track);
+      await player.start([hidden, local, hidden], 0);
+      final ids = handler.queue.value.map((it) => it.id).toList();
+      expect(ids.toSet(), hasLength(3));
+      expect(ids, everyElement(matches(RegExp(r'^[a-f0-9]{32}$'))));
+      expect(handler.mediaItem.value?.title, 'Track');
+      await handler.click(MediaButton.next);
+      expect(player.index, 1);
+      expect(handler.mediaItem.value?.id, ids[1]);
+      await handler.click(MediaButton.previous);
+      expect(player.index, 0);
+      await handler.skipToQueueItem(2);
+      await handler.skipToQueueItem(3);
+      expect(handler.playbackState.value.queueIndex, 2);
+      await handler.pause();
+      const position = Duration(seconds: 12);
+      await handler.seek(position);
+      final queue = player.tracks;
+      handler.updateAndroidTrackLabel('曲');
+      final item = handler.mediaItem.value!;
+      expect(item.id, ids[2]);
+      expect(item.title, '曲');
+      expect(item.artist, isEmpty);
+      expect(item.album, isEmpty);
+      expect(item.artUri, isNull);
+      expect(item.extras, isNull);
+      expect(handler.queue.value.map((it) => it.id), ids);
+      expect(handler.queue.value.map((it) => it.title), [
+        '曲',
+        local.title,
+        '曲',
+      ]);
+      expect(player.tracks, same(queue));
+      expect(player.position, position);
+      expect(handler.playbackState.value.updatePosition, position);
+      expect(player.playing, isFalse);
+      expect(audio.plays, hasLength(4));
+    });
+  });
+
   test('音频中断暂停并按原播放状态恢复，拔出耳机保持暂停', () async {
     await player.start(songs, 0);
     expect(player.playing, isTrue);
@@ -680,6 +1573,34 @@ void main() {
       AudioInterruptionEvent(false, AudioInterruptionType.pause),
     );
     expect(player.playing, isFalse);
+  });
+
+  test('iOS 通话中断同步系统播放状态，仅在原来播放且允许时续播一次', () async {
+    final begin = AudioInterruptionEvent(true, AudioInterruptionType.unknown);
+    final allowed = AudioInterruptionEvent(false, AudioInterruptionType.pause);
+    await player.start(songs, 0);
+    await handler.seek(const Duration(seconds: 7));
+    final current = handler.mediaItem.value;
+    await handler.onInterruption(begin);
+    final paused = handler.playbackState.value;
+    expect(paused.playing, isFalse);
+    expect(paused.controls, contains(MediaControl.play));
+    expect(paused.updatePosition, const Duration(seconds: 7));
+    await handler.onInterruption(allowed);
+    await handler.onInterruption(allowed);
+    final resumed = handler.playbackState.value;
+    expect(resumed.playing, isTrue);
+    expect(resumed.controls, contains(MediaControl.pause));
+    expect(resumed.queueIndex, 0);
+    expect(handler.mediaItem.value, same(current));
+    expect(resolved, [local]);
+    expect(audio.plays, hasLength(2));
+
+    await handler.pause();
+    await handler.onInterruption(begin);
+    await handler.onInterruption(allowed);
+    expect(handler.playbackState.value.playing, isFalse);
+    expect(audio.plays, hasLength(2));
   });
 
   test('中断中显式暂停、拔出耳机或系统未请求恢复时均不重播', () async {
@@ -733,6 +1654,71 @@ void main() {
     expect(player.current, isNull);
     expect(player.playing, isFalse);
     expect(audio.plays, hasLength(3));
+  });
+
+  test('手动暂停或耳机断开后，迟到的播放事件不能抢播或触发自动切歌', () async {
+    for (final pause in [handler.pause, handler.onBecomingNoisy]) {
+      await player.start(songs, 0);
+      await pause();
+      final count = audio.plays.length;
+      final states = <bool>[];
+      void record() => states.add(player.playing);
+      handler.addListener(record);
+      for (final state in [ProcessingState.buffering, ProcessingState.ready]) {
+        audio.emit(state, playing: true);
+        await flush();
+        expect(player.playing, isFalse);
+        expect(handler.playbackState.value.playing, isFalse);
+        expect(audio.playerEvent.playing, isFalse);
+      }
+      audio.emit(ProcessingState.completed);
+      await flush();
+      handler.removeListener(record);
+      expect(states, isNot(contains(true)));
+      expect(player.current, local);
+      expect(audio.plays, hasLength(count));
+    }
+  });
+
+  test('原生预排跨到重复项时，旧位置的来电恢复意图失效', () async {
+    handler = PlaybackHandler(
+      audio,
+      (song) async => source(song),
+      offlineFile: (song) => song.path,
+    );
+    for (final latePlay in [false, true]) {
+      await handler.start([local, local], 0);
+      final count = audio.plays.length;
+      await handler.onInterruption(
+        AudioInterruptionEvent(true, AudioInterruptionType.pause),
+      );
+      audio.emit(ProcessingState.ready, playing: latePlay, currentIndex: 1);
+      await flush();
+      expect(handler.index, 1);
+      expect(audio.playerEvent.playing, isFalse);
+      await handler.onInterruption(
+        AudioInterruptionEvent(false, AudioInterruptionType.pause),
+      );
+      expect(handler.playing, isFalse);
+      expect(audio.plays, hasLength(count));
+    }
+  });
+
+  test('来电后补报末曲结束，恢复音频焦点不从头重播', () async {
+    await player.start(songs, 1);
+    await handler.onInterruption(
+      AudioInterruptionEvent(true, AudioInterruptionType.pause),
+    );
+    audio.emit(ProcessingState.completed, playing: false);
+    await flush();
+    await handler.onInterruption(
+      AudioInterruptionEvent(false, AudioInterruptionType.pause),
+    );
+    expect(player.playing, isFalse);
+    expect(audio.plays, hasLength(1));
+    await handler.play();
+    expect(player.playing, isTrue);
+    expect(audio.plays, hasLength(2));
   });
 
   test('后选先到：旧解析成功或失败都不干扰最新选择', () async {
@@ -1044,6 +2030,96 @@ void main() {
     expect(handler.playbackState.value.errorMessage, isNull);
   });
 
+  for (final eventFirst in [false, true]) {
+    test('签名流首次连接中断仅重试一次，保留断点，原生错误事件优先=$eventFirst', () async {
+      const song = Track(
+        id: 'nas',
+        title: '海',
+        artist: '甲',
+        source: MusicSource.subsonic,
+      );
+      const point = Duration(seconds: 12);
+      audio.reportStreamError = eventFirst;
+      var calls = 0;
+      await http.runWithClient(
+        () => player.start([song], 0, initialPosition: point),
+        () => MockClient((request) async {
+          if (++calls == 1) throw http.ClientException('private', request.url);
+          return http.Response.bytes(
+            [1, 2],
+            200,
+            headers: {'content-type': 'audio/mpeg'},
+          );
+        }),
+      );
+      expect(calls, 2);
+      expect(resolved, [song, song]);
+      expect(player.position, point);
+      expect(audio.plays, hasLength(1));
+      expect(player.playbackIssue, isNull);
+      expect(handler.playbackState.value.errorMessage, isNull);
+    });
+  }
+
+  test('签名流原生错误不等待挂起的加载，迟到异常不终止新播放', () async {
+    const song = Track(
+      id: 'nas',
+      title: '海',
+      artist: '甲',
+      source: MusicSource.subsonic,
+    );
+    final stale = Completer<Duration?>();
+    audio.reportStreamError = true;
+    audio.nextLoad = stale.future;
+    var calls = 0;
+    final loading = http.runWithClient(
+      () => player.start([song], 0),
+      () => MockClient((_) async {
+        if (++calls == 1) return http.Response(secret, 503);
+        return http.Response.bytes([1, 2], 200);
+      }),
+    );
+    // Only the second load can finish: the first is still held by stale.
+    await loading.timeout(const Duration(seconds: 5));
+    expect(calls, 2);
+    expect(player.playbackIssue, isNull);
+    expect(player.busy, isFalse);
+    expect(audio.plays, hasLength(1));
+    stale.completeError(PlayerException(1, secret, 0));
+    await flush();
+    expect(player.error, isNull);
+    expect(player.playing, isTrue);
+  });
+
+  test('签名流连续超时只重试一次，拒绝访问与限流不重试，系统错误始终脱敏', () async {
+    const song = Track(
+      id: 'nas',
+      title: '海',
+      artist: '甲',
+      source: MusicSource.subsonic,
+    );
+    for (final (status, issue, attempts) in [
+      (504, PlaybackIssue.timeout, 2),
+      (403, PlaybackIssue.access, 1),
+      (429, PlaybackIssue.server, 1),
+    ]) {
+      var calls = 0;
+      await http.runWithClient(
+        () => player.start([song, local], 0),
+        () => MockClient((_) async {
+          calls++;
+          return http.Response(secret, status);
+        }),
+      );
+      expect(calls, attempts);
+      expect(player.current, song);
+      expect(player.playbackIssue, issue);
+      expect(player.error, issue.message);
+      expect(handler.playbackState.value.errorMessage, issue.message);
+      expect(audio.plays, isEmpty);
+    }
+  });
+
   test('未知错误不推断断网，中文混合令牌也不传给系统', () async {
     for (final entry in <Object, PlaybackIssue>{
       const MusicError('认证失败 Bearer private'): PlaybackIssue.unknown,
@@ -1100,6 +2176,88 @@ void main() {
     expect(resolved, [remote, remote, remote]);
     expect(player.playing, isTrue);
     expect(player.error, isNull);
+  });
+
+  for (final beforeTimeout in [false, true]) {
+    testWidgets('弱网重试与来电交错，结束后只恢复原位置一次，来电先于超时=$beforeTimeout', (tester) async {
+      initPlayer();
+      const point = Duration(seconds: 24);
+      final pending = Completer<Playable>();
+      resolve = (track) async =>
+          resolved.length == 1 ? pending.future : source(track);
+      final start = player.start([remote, remote], 1, initialPosition: point);
+      await tester.pump();
+      final begin = AudioInterruptionEvent(true, AudioInterruptionType.pause);
+      final end = AudioInterruptionEvent(false, AudioInterruptionType.pause);
+      if (beforeTimeout) await handler.onInterruption(begin);
+      pending.completeError(TimeoutException(secret));
+      await tester.pump();
+      if (!beforeTimeout) await handler.onInterruption(begin);
+      await handler.onInterruption(begin);
+      await tester.pump(const Duration(seconds: 1));
+      await start;
+      expect(player.playing, isFalse);
+      expect(audio.plays, isEmpty);
+      expect(resolved, [remote]);
+      await handler.onInterruption(end);
+      await handler.onInterruption(end);
+      expect(resolved, [remote, remote]);
+      expect(player.index, 1);
+      expect(player.position, point);
+      expect(audio.initialPositions.single, point);
+      expect(audio.plays, hasLength(1));
+      expect(handler.playbackState.value.playing, isTrue);
+      expect(player.error, isNull);
+    });
+  }
+
+  testWidgets('中断结束只使用剩下的一次重试，再失败不会无限重连', (tester) async {
+    initPlayer();
+    resolve = (_) async => throw TimeoutException(secret);
+    final start = player.start(songs, 1);
+    await tester.pump();
+    await handler.onInterruption(
+      AudioInterruptionEvent(true, AudioInterruptionType.pause),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    await start;
+    final end = AudioInterruptionEvent(false, AudioInterruptionType.pause);
+    final resume = handler.onInterruption(end);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await resume;
+    await handler.onInterruption(end);
+    expect(resolved, [remote, remote]);
+    expect(player.playbackIssue, PlaybackIssue.timeout);
+    expect(audio.plays, isEmpty);
+  });
+
+  testWidgets('来电后主动暂停、耳机断开、停止或退出服务均取消待执行的弱网重试', (tester) async {
+    initPlayer();
+    final begin = AudioInterruptionEvent(true, AudioInterruptionType.pause);
+    final end = AudioInterruptionEvent(false, AudioInterruptionType.pause);
+    resolve = (_) async => throw TimeoutException(secret);
+    for (final duringBackoff in [false, true]) {
+      for (final cancel in [
+        handler.pause,
+        handler.onBecomingNoisy,
+        handler.stop,
+        handler.endSession,
+      ]) {
+        resolved.clear();
+        final start = player.start(songs, 1);
+        await tester.pump();
+        await handler.onInterruption(begin);
+        if (duringBackoff) await cancel();
+        await tester.pump(const Duration(seconds: 1));
+        await start;
+        if (!duringBackoff) await cancel();
+        await handler.onInterruption(end);
+        expect(resolved, [remote]);
+        expect(player.playing, isFalse);
+        expect(audio.plays, isEmpty);
+      }
+    }
   });
 
   testWidgets('反复断流重试保留重复项断点，退避期间手动暂停不会抢播', (tester) async {
@@ -1290,6 +2448,150 @@ void main() {
     expect(handler.queue.value, isEmpty);
   });
 
+  test('移到下一首按出现位置重排，不重载、不抢播、不清除睡眠设置', () async {
+    await player.start([remote, _third, local, remote], 2);
+    audio.tick(const Duration(seconds: 19));
+    await handler.pause();
+    handler.setSleepTimer(afterTrack: true);
+    final original = player.tracks;
+    for (final slot in [-1, 4, 2, 3]) {
+      handler.moveNext(slot);
+    }
+    expect(player.tracks, same(original));
+    handler.moveNext(0);
+    expect(player.tracks, [_third, local, remote, remote]);
+    expect(player.index, 1);
+    expect(handler.nextQueueIndex, 2);
+    expect(handler.playbackState.value.queueIndex, 1);
+    expect(
+      handler.queue.value.map((t) => t.id),
+      player.tracks.map((t) => t.key),
+    );
+    expect(handler.position.inSeconds, 19);
+    expect(handler.playing, isFalse);
+    expect(handler.sleepAfterTrack, isTrue);
+    expect(resolved, [local]);
+    expect(audio.plays, hasLength(1));
+    await player.skipToNext();
+    expect(player.current, remote);
+    expect(player.index, 2);
+  });
+
+  test('移到下一首撤销旧原生预排，自动衔接选择的队列项', () async {
+    handler = PlaybackHandler(
+      audio,
+      (t) async => source(t),
+      offlineFile: (t) => t.path,
+    );
+    await handler.start([local, local, _third, remote], 0);
+    expect(audio.run, hasLength(3));
+    handler.moveNext(3);
+    expect(audio.run, hasLength(1));
+    expect(handler.tracks, [local, remote, local, _third]);
+    expect(audio.plays, hasLength(1));
+    audio.emit(ProcessingState.completed);
+    await flush();
+    expect(handler.current, remote);
+    expect(handler.index, 1);
+  });
+
+  test('随机移到下一首只调整本轮，保留可回退的上一轮、重复项与续播', () async {
+    await handler.restore((
+      tracks: [local, remote, local, _third],
+      index: 1,
+      position: const Duration(seconds: 11),
+      repeat: RepeatMode.shuffle,
+      shuffle: (indices: [0, 2, 1, 3, 0, 1, 3, 2], cursor: 5),
+    ));
+    final tracks = handler.tracks;
+    final before = handler.shuffleSnapshot!;
+    handler.moveNext(2);
+    expect(handler.tracks, same(tracks));
+    expect(handler.nextQueueIndex, 2);
+    expect(handler.index, 1);
+    expect(handler.position.inSeconds, 11);
+    expect(audio.plays, hasLength(1));
+    expect(before.indices, [0, 2, 1, 3, 0, 1, 3, 2]);
+    final saved = handler.shuffleSnapshot!;
+    expect(saved.indices, [0, 2, 1, 3, 0, 1, 2, 3]);
+    expect(saved.cursor, 5);
+    await handler.stop();
+    await handler.restore((
+      tracks: tracks,
+      index: 1,
+      position: const Duration(seconds: 11),
+      repeat: RepeatMode.shuffle,
+      shuffle: saved,
+    ));
+    await handler.skipToNext();
+    expect(handler.index, 2);
+    await handler.skipToPrevious();
+    expect(handler.index, 1);
+    handler.moveNext(0);
+    expect(handler.nextQueueIndex, 0);
+    expect(handler.shuffleSnapshot!.indices, [0, 2, 1, 3, 1, 0, 2, 3]);
+    expect(handler.shuffleSnapshot!.cursor, 4);
+    await handler.skipToNext();
+    expect(handler.index, 0);
+  });
+
+  test('随机移到下一首遇到跨轮相邻位置冲突，前进和回退都不连播同一项', () async {
+    await handler.restore((
+      tracks: [local, remote, local],
+      index: 1,
+      position: Duration.zero,
+      repeat: RepeatMode.shuffle,
+      shuffle: (indices: [2, 0, 1, 0, 1, 2], cursor: 4),
+    ));
+    // The previous round used to end on the new first item.
+    handler.moveNext(0);
+    expect(handler.nextQueueIndex, 0);
+    await handler.skipToPrevious();
+    expect(handler.index, isNot(1));
+    await handler.skipToNext();
+    expect(handler.index, 1);
+    await handler.skipToNext();
+    expect(handler.index, 0);
+
+    await handler.restore((
+      tracks: [local, remote, local],
+      index: 0,
+      position: Duration.zero,
+      repeat: RepeatMode.shuffle,
+      shuffle: (indices: [0, 1, 2, 1, 0, 2], cursor: 0),
+    ));
+    // The following round used to start on the new last item.
+    handler.moveNext(2);
+    await handler.skipToNext();
+    expect(handler.index, 2);
+    await handler.skipToNext();
+    expect(handler.index, 1);
+    await handler.skipToNext();
+    expect(handler.index, isNot(1));
+  });
+
+  test('分页未返回时移到下一首，不额外翻页，既有单曲循环仍优先', () async {
+    final client = _Catalog();
+    final pages = SongPages(client);
+    await pages.load();
+    await handler.startPaged(pages, 0);
+    expect(handler.nextQueueIndex, isNull);
+    await handler.enqueue(remote);
+    await handler.enqueue(local);
+    handler.moveNext(2);
+    await handler.setRepeatMode(AudioServiceRepeatMode.one);
+    client.more.complete([_third]);
+    await flush();
+    expect(client.calls, [('', 0), ('', 2)]);
+    expect(handler.tracks, [local, local, remote, _third]);
+    audio.emit(ProcessingState.completed);
+    await flush();
+    expect(handler.index, 0);
+    await handler.skipToNext();
+    expect(handler.index, 1);
+    expect(handler.current, local);
+  });
+
   test('随机队列改序、下一首插播和断点恢复保留当前轮的实际顺序', () async {
     await player.start(
       [local, local, local],
@@ -1363,6 +2665,50 @@ void main() {
     expect(audio.plays, hasLength(1));
   });
 
+  test('暂停后锁屏跨页切歌遇到来电，翻页和中断结束均不抢播', () async {
+    final begin = AudioInterruptionEvent(true, AudioInterruptionType.pause);
+    final end = AudioInterruptionEvent(false, AudioInterruptionType.pause);
+    for (final endFirst in [false, true]) {
+      final client = _Catalog();
+      final pages = SongPages(client);
+      await pages.load();
+      await handler.startPaged(pages, 0);
+      await handler.pause();
+      final count = audio.plays.length;
+      final next = handler.skipToNext();
+      await handler.onInterruption(begin);
+      if (endFirst) await handler.onInterruption(end);
+      client.more.complete([_third]);
+      await next;
+      expect(handler.current, _third);
+      expect(audio.plays, hasLength(count));
+      if (!endFirst) await handler.onInterruption(end);
+      expect(handler.playing, isFalse);
+      expect(handler.playbackState.value.playing, isFalse);
+      expect(audio.plays, hasLength(count));
+    }
+  });
+
+  test('来电中主动跨页换曲，旧中断结束不能重播上一首或取消换曲', () async {
+    final client = _Catalog();
+    final pages = SongPages(client);
+    await pages.load();
+    await handler.startPaged(pages, 0);
+    await handler.onInterruption(
+      AudioInterruptionEvent(true, AudioInterruptionType.pause),
+    );
+    final next = handler.skipToNext();
+    await handler.onInterruption(
+      AudioInterruptionEvent(false, AudioInterruptionType.pause),
+    );
+    expect(audio.plays, hasLength(1));
+    client.more.complete([_third]);
+    await next;
+    expect(player.current, _third);
+    expect(player.playing, isTrue);
+    expect(audio.plays, hasLength(2));
+  });
+
   test('手动切到下一页后拔耳机，即便首曲还在解析也不得发声', () async {
     final client = _Catalog();
     final pages = SongPages(client);
@@ -1394,6 +2740,29 @@ void main() {
     expect(handler.current, _third);
     await handler.skipToPrevious();
     expect(handler.current, remote);
+  });
+
+  test('自然播完等待空白末页时来电，结束后不重播末曲', () async {
+    final client = _Catalog();
+    final pages = SongPages(client);
+    await pages.load();
+    await handler.startPaged(pages, 0);
+    audio.emit(ProcessingState.completed);
+    await flush();
+    await handler.onInterruption(
+      AudioInterruptionEvent(true, AudioInterruptionType.pause),
+    );
+    client.more.complete([]);
+    await flush();
+    await handler.onInterruption(
+      AudioInterruptionEvent(false, AudioInterruptionType.pause),
+    );
+    expect(player.playing, isFalse);
+    expect(
+      handler.playbackState.value.processingState,
+      AudioProcessingState.completed,
+    );
+    expect(audio.plays, hasLength(1));
   });
 
   test('请求的最后一页为空时原生层也进入暂停', () async {
@@ -1546,6 +2915,7 @@ class _Audio extends Fake implements AudioPlayer {
   }
 
   final sources = <Uri>[];
+  bool disposed = false;
   final initialPositions = <Duration?>[];
   final plays = <Completer<void>>[];
   // just_audio publishes synchronously, including inside stop() and pause().
@@ -1553,6 +2923,7 @@ class _Audio extends Fake implements AudioPlayer {
   final _events = StreamController<PlayerEvent>.broadcast(sync: true);
   final _positions = StreamController<Duration>.broadcast();
   Future<Duration?>? nextLoad;
+  bool reportStreamError = false;
 
   @override
   PlayerEvent playerEvent = PlayerEvent();
@@ -1584,6 +2955,17 @@ class _Audio extends Fake implements AudioPlayer {
     _events.add(playerEvent);
   }
 
+  // The native index can advance before the Apple backend refreshes its
+  // clock. just_audio then extrapolates position from the previous item.
+  void advanceWithOldClock(int index, Duration duration) {
+    final old = playerEvent.playbackEvent;
+    position = old.duration!;
+    playerEvent = playerEvent.copyWith(
+      playbackEvent: old.copyWith(currentIndex: index, duration: duration),
+    );
+    _events.add(playerEvent);
+  }
+
   void tick(Duration value) {
     position = value;
     _positions.add(value);
@@ -1606,6 +2988,8 @@ class _Audio extends Fake implements AudioPlayer {
 
   List<AudioSource> run = [];
   @override
+  List<AudioSource> get audioSources => run;
+  @override
   Future<void> removeAudioSourceRange(int start, int end) async {
     run.removeRange(start, end);
   }
@@ -1617,8 +3001,19 @@ class _Audio extends Fake implements AudioPlayer {
     int? initialIndex,
     Duration? initialPosition,
   }) async {
+    run = [audioSource];
     if (audioSource is StreamAudioSource) {
-      await (await audioSource.request()).stream.drain<void>();
+      try {
+        await (await audioSource.request()).stream.drain<void>();
+      } on MusicError {
+        // The native decoder only sees a loopback URL and a generic failure.
+        if (reportStreamError) emit(ProcessingState.idle, errorCode: 1);
+        if (nextLoad case final delayed?) {
+          nextLoad = null;
+          return delayed;
+        }
+        throw PlayerException(1, secret, 0);
+      }
       position = initialPosition ?? Duration.zero;
       emit(ProcessingState.ready);
       return null;
@@ -1651,6 +3046,9 @@ class _Audio extends Fake implements AudioPlayer {
   Future<void> clearAudioSources() async {}
   @override
   Future<void> dispose() async {
+    // Promotion may already have closed the old player in the widget clock.
+    if (disposed) return;
+    disposed = true;
     await _events.close();
     await _positions.close();
   }

@@ -23,8 +23,11 @@ class ProtectedAudio extends StreamAudioSource {
   Map<String, String> _headers;
   final http.Client Function() _client;
   final _pending = <http.Client>{};
-  PlaybackIssue? _issue;
-  PlaybackIssue? get issue => _issue;
+  // The native decoder only sees a loopback failure. Keep the safe reason
+  // and retry policy together, never the original transport exception.
+  MusicError? _failure;
+  MusicError? get failure => _failure;
+  PlaybackIssue? get issue => _failure?.issue;
 
   static PlaybackIssue classify(Object? cause) => switch (cause) {
     TimeoutException() => PlaybackIssue.timeout,
@@ -32,6 +35,24 @@ class ProtectedAudio extends StreamAudioSource {
     MusicError(:final issue) => issue ?? PlaybackIssue.unknown,
     _ => PlaybackIssue.unknown,
   };
+
+  static bool canRetry(Object cause) => switch (cause) {
+    TimeoutException() || SocketException() || http.ClientException() => true,
+    MusicError(:final issue, :final retryable) =>
+      retryable &&
+          issue != PlaybackIssue.access &&
+          issue != PlaybackIssue.account,
+    _ => false,
+  };
+
+  MusicError _redact(Object cause, String message) {
+    if (_uri == null) return const MusicError('播放会话已结束');
+    return _failure = MusicError(
+      message,
+      issue: classify(cause),
+      retryable: canRetry(cause),
+    );
+  }
 
   // just_audio may keep an old source registered until the player is disposed.
   void close() {
@@ -78,6 +99,13 @@ class ProtectedAudio extends StreamAudioSource {
           type.contains('xml')) {
         throw MusicError(
           '服务未返回可播放的音频',
+          retryable: const {
+            408,
+            500,
+            502,
+            503,
+            504,
+          }.contains(response.statusCode),
           issue:
               PlaybackIssue.httpStatus(response.statusCode) ??
               PlaybackIssue.unavailable,
@@ -103,7 +131,7 @@ class ProtectedAudio extends StreamAudioSource {
         }
         length = size;
       }
-      _issue = null;
+      _failure = null;
       return StreamAudioResponse(
         sourceLength: total,
         contentLength: length,
@@ -115,10 +143,9 @@ class ProtectedAudio extends StreamAudioSource {
         stream: _read(response.stream, client),
       );
     } catch (e) {
-      if (_uri != null) _issue = classify(e);
       _finish(client);
       // Do not let just_audio log transport exceptions containing signed URLs.
-      throw const MusicError('无法读取音乐服务的音频');
+      throw _redact(e, '无法读取音乐服务的音频');
     }
   }
 
@@ -129,10 +156,7 @@ class ProtectedAudio extends StreamAudioSource {
         yield bytes;
       }
     } catch (e) {
-      if (_uri != null) {
-        _issue = classify(e);
-        throw const MusicError('音频连接中断');
-      }
+      if (_uri != null) throw _redact(e, '音频连接中断');
     } finally {
       _finish(client);
     }

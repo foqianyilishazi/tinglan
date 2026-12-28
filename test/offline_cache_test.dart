@@ -182,7 +182,9 @@ void main() {
     );
     await tester.tap(find.byTooltip('调整缓存预算'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('256.0 MB'));
+    final option = find.widgetWithText(CheckedPopupMenuItem<int>, '256.0 MB');
+    expect(option.hitTestable(), findsOneWidget);
+    await tester.tap(option);
     await tester.pumpAndSettle();
     expect(cache.budget, 256 << 20);
     gateway.hold = Completer<void>();

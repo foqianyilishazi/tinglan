@@ -4,8 +4,11 @@ import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 
+import '../core/app_preferences.dart';
 import '../core/connections.dart';
+import '../core/l10n.dart';
 import '../core/service.dart';
 import '../core/track.dart';
 
@@ -23,15 +26,16 @@ String _text(String value, String fallback) =>
     ? fallback
     : value.trim();
 
-/// Use for the Android session queue too: source IDs can contain server paths.
-MediaItem androidQueueItem(Track track, {String? id}) => MediaItem(
-  id: id ?? _token(),
-  title: _text(track.title, '歌曲'),
-  artist: _text(track.artist, ''),
-  album: _text(track.album, ''),
-  duration: track.duration,
-  playable: true,
-);
+/// Mobile system metadata must not expose service IDs or server paths.
+MediaItem androidQueueItem(Track track, {String? id, String fallback = '歌曲'}) =>
+    MediaItem(
+      id: id ?? _token(),
+      title: _text(track.title, fallback),
+      artist: _text(track.artist, ''),
+      album: _text(track.album, ''),
+      duration: track.duration,
+      playable: true,
+    );
 
 /// Only these queue entries bypass the normal (potentially online) resolver.
 class _Offline extends Track {
@@ -69,7 +73,7 @@ class AndroidConnections extends ClientConnections {
   }
 }
 
-class AndroidCatalog {
+class AndroidCatalog with WidgetsBindingObserver {
   AndroidCatalog(this.services);
   final ClientConnections services;
   final _ids = <(String, String), String>{};
@@ -88,7 +92,8 @@ class AndroidCatalog {
       });
       return;
     }
-    if (!Platform.isAndroid) return;
+    final notify = _notifyAndroid;
+    if (notify == null) return;
     _pending.addAll([AudioService.browsableRootId, AudioService.recentRootId]);
     for (final entry in _ids.entries) {
       if (entry.key.$1 == 'root' || entry.key.$1 == 'lists') {
@@ -98,28 +103,24 @@ class AndroidCatalog {
     _refresh ??= Timer(const Duration(milliseconds: 250), () {
       _refresh = null;
       for (final parent in _pending) {
-        unawaited(
-          // audio_service 0.18's stream override needs a direct RxDart dependency.
-          // ignore: deprecated_member_use
-          AudioServiceBackground.notifyChildrenChanged(
-            parent,
-          ).catchError((_) {}),
-        );
+        notify(parent);
       }
       _pending.clear();
     });
   }
 
-  static const _sections = {
-    'recent': '最近',
-    'favorites': '收藏',
-    'lists': '歌单',
-    'offline': '离线',
+  AppStrings _strings = AppStrings.fromLocale(null);
+  Map<String, String> get _sections => {
+    'recent': _strings.carRecent,
+    'favorites': _strings.carFavorites,
+    'lists': _strings.localPlaylists,
+    'offline': _strings.queueOffline,
   };
   static const _limit = 100;
   static const _channel = MethodChannel('app.openm.openm/quick');
 
   void invalidate() {
+    _resetCar = true;
     _changed();
     _epoch = Object();
     _session = null;
@@ -217,35 +218,58 @@ class AndroidCatalog {
       if (active.profile.kind != ServiceKind.local) return const [];
       return [
         for (final list in services.library.playlists.take(_limit))
-          folder('lists', '${list.id}', _text(list.name, '歌单')),
+          folder(
+            'lists',
+            '${list.id}',
+            _text(list.name, _strings.localPlaylists),
+          ),
       ];
     }
-    return [
-      for (final song in _songs(parent, active))
-        androidQueueItem(song, id: _issue(parent, song.key)),
-    ];
+    return [for (final song in _songs(parent, active)) _item(parent, song)];
+  }
+
+  MediaItem _item(String parent, Track song) => androidQueueItem(
+    song,
+    id: _issue(parent, song.key),
+    fallback: _strings.carTrack,
+  );
+
+  // A search result need not be on the first browse page. Re-read the
+  // indexed offline copy, not a path supplied by a controller or a stale ID.
+  Track? _offline(String key, MusicConnection active) {
+    final db = services.library;
+    final song = db.find(key);
+    if (song == null || !db.hasOfflineCopy(song)) return null;
+    return _available(song, active) ? song : null;
   }
 
   List<MediaItem> search(String query) {
-    if (query.length > 120 || query.trim().isEmpty || _active() == null) {
+    final active = _active();
+    if (active == null || query.length > 120 || query.trim().isEmpty) {
       return const [];
     }
     final needle = query.trim().toLowerCase();
-    return children(_issue('root', 'offline'))
-        .where(
-          (item) => [
-            item.title,
-            item.artist,
-            item.album,
-          ].any((value) => value?.toLowerCase().contains(needle) == true),
-        )
-        .toList();
+    // Match only displayable tags. Don't stat files or mint IDs for misses.
+    bool matches(String value) => value.toLowerCase().contains(needle);
+    final songs = services.library.tracks
+        .where((song) {
+          return matches(_text(song.title, _strings.carTrack)) ||
+              matches(_text(song.artist, '')) ||
+              matches(_text(song.album, ''));
+        })
+        .where((song) => _available(song, active));
+    return [for (final song in songs.take(_limit)) _item('offline', song)];
   }
 
   MediaItem? item(String id) {
-    if (_active() == null) return null;
+    final active = _active();
+    if (active == null) return null;
     final entry = _issued[id];
     if (entry == null) return null;
+    if (entry.$1 == 'offline') {
+      final song = _offline(entry.$2, active);
+      return song == null ? null : _item('offline', song);
+    }
     final parent = _sections.containsKey(entry.$1)
         ? _ids[('root', entry.$1)] ?? entry.$1
         : entry.$1;
@@ -273,10 +297,19 @@ class AndroidCatalog {
     final songs = [
       for (final song in _songs(parent, active)) _Offline(song, _epoch),
     ];
-    final index = key == null ? 0 : songs.indexWhere((s) => s.key == key);
+    var index = key == null ? 0 : songs.indexWhere((s) => s.key == key);
+    if (index < 0 && parent == 'offline' && key != null) {
+      final match = _offline(key, active);
+      if (match == null) return false;
+      // A result beyond the browse page must not enqueue unrelated tracks.
+      songs
+        ..clear()
+        ..add(_Offline(match, _epoch));
+      index = 0;
+    }
     if (index < 0 || songs.isEmpty) return false;
     await start(List<Track>.unmodifiable(songs), index);
-    return true;
+    return identical(songs[index].session, _epoch);
   }
 
   Future<bool> quick(String action, StartOffline start) async {
@@ -290,23 +323,159 @@ class AndroidCatalog {
 
   static const _car = MethodChannel('app.openm/car-catalog');
   bool _carBound = false;
+  bool _resetCar = true;
+  AppPreferences? _preferences;
+
+  static Future<void> waitForPhone() async {
+    try {
+      await _car.invokeMethod<void>('waitForPhone');
+    } on MissingPluginException {
+      // Older hosts have no independent dashboard scene.
+    } on PlatformException {
+      // A broken dashboard channel must not block the phone's first frame.
+    }
+  }
+
+  static void startupFailed(AppPreferences preferences) {
+    final strings = _language(preferences);
+    _car.invokeMethod<void>('reload', {
+      'reset': true,
+      'failed': true,
+      'labels': {'title': strings.appName, 'error': strings.carStartupError},
+    }).ignore();
+  }
+
+  /// Only the phone can resume an online target or access a saved login.
+  Future<void> restoreLocalForVehicle() async {
+    final target = services.library.startupTarget;
+    if (services.current != null ||
+        target?.profile.kind != ServiceKind.local ||
+        target?.access != StartupAccess.direct) {
+      return;
+    }
+    final epoch = _epoch;
+    try {
+      final local = await services.probe(ServiceProfile.local);
+      if (epoch != _epoch ||
+          services.current != null ||
+          services.library.startupTarget != target) {
+        local.gateway.close();
+        return;
+      }
+      services.enter(local);
+    } catch (_) {
+      // Leave recovery to ServiceHome when the phone is visible.
+    }
+  }
+
+  static AppStrings _language(AppPreferences? preferences) =>
+      AppStrings.fromLocale(
+        preferences?.language == AppLanguage.system
+            ? basicLocaleListResolution(
+                WidgetsBinding.instance.platformDispatcher.locales,
+                AppStrings.supportedLocales,
+              )
+            : preferences?.language.locale,
+      );
+
+  void _languageChanged() {
+    final strings = _language(_preferences);
+    if (strings == _strings) return;
+    _strings = strings;
+    _trackLabel?.call(strings.carTrack);
+    _resetCar = true;
+    _changed();
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) => _languageChanged();
+
+  ValueChanged<String>? _notifyAndroid;
+  ValueChanged<String>? _trackLabel;
+
+  static void _notifyChildren(String parent) {
+    // The stream override in audio_service 0.18 requires a direct RxDart dependency.
+    // ignore: deprecated_member_use
+    AudioServiceBackground.notifyChildrenChanged(parent).ignore();
+  }
+
+  void bindAndroid(
+    AppPreferences preferences,
+    ValueChanged<String> trackLabel, {
+    ValueChanged<String> notify = _notifyChildren,
+  }) {
+    if (_notifyAndroid != null) return;
+    _notifyAndroid = notify;
+    _trackLabel = trackLabel;
+    _observe(preferences);
+    trackLabel(_strings.carTrack);
+    _changed();
+  }
+
+  void unbindAndroid() {
+    if (_notifyAndroid == null) return;
+    _notifyAndroid = null;
+    _trackLabel = null;
+    _pending.clear();
+    _unobserve();
+  }
+
+  void _observe(AppPreferences? preferences) {
+    _preferences = preferences;
+    _strings = _language(preferences);
+    preferences?.addListener(_languageChanged);
+    WidgetsBinding.instance.addObserver(this);
+    services.library.addListener(_changed);
+  }
 
   Future<void> _reloadCar() async {
     try {
-      await _car.invokeMethod<void>('reload');
+      final reset = _resetCar;
+      _resetCar = false;
+      await _car.invokeMethod<void>('reload', {
+        'reset': reset,
+        'labels': {
+          'title': _strings.appName,
+          'loading': _strings.loadingAudio,
+          'choose': _strings.carChooseLibrary,
+          'empty': _strings.carEmpty,
+          'error': _strings.carUnavailable,
+          'done': _strings.done,
+        },
+      });
     } on MissingPluginException {
-      // The standard iOS build does not register a CarPlay data source.
-      _carBound = false;
-      _car.setMethodCallHandler(null);
-      services.library.removeListener(_changed);
+      unbindCarPlay();
     } on PlatformException {
+      _resetCar = true;
       // A failed refresh must not disrupt the phone session.
     }
   }
 
-  Future<void> bindCarPlay(StartOffline start) async {
+  void unbindCarPlay() {
+    if (!_carBound) return;
+    _carBound = false;
+    _resetCar = true;
+    _car.setMethodCallHandler(null);
+    _unobserve();
+  }
+
+  void _unobserve() {
+    _refresh?.cancel();
+    _refresh = null;
+    services.library.removeListener(_changed);
+    _preferences?.removeListener(_languageChanged);
+    _preferences = null;
+    WidgetsBinding.instance.removeObserver(this);
+  }
+
+  Future<void> bindCarPlay(
+    StartOffline start, {
+    AppPreferences? preferences,
+    bool Function(Track)? started,
+  }) async {
     if (_carBound) return;
     _carBound = true;
+    _observe(preferences);
     _car.setMethodCallHandler((call) async {
       final id = call.arguments;
       if (id is! String) return false;
@@ -325,13 +494,20 @@ class AndroidCatalog {
               },
           ];
         }
-        if (call.method == 'play') return await select(id, start);
+        if (call.method == 'play') {
+          // PlaybackHandler can report a decoder failure without throwing.
+          var accepted = false;
+          final valid = await select(id, (songs, index) async {
+            await start(songs, index);
+            accepted = started?.call(songs[index]) ?? true;
+          });
+          return valid && accepted;
+        }
       } catch (_) {
         // Never encode a resolver exception (which could contain a path).
       }
       return false;
     });
-    services.library.addListener(_changed);
     await _reloadCar();
   }
 
@@ -348,10 +524,8 @@ class AndroidCatalog {
     final songs = <Track>[];
     int? cursor;
     for (final (i, item) in saved.tracks.indexed) {
-      final song = db.find(item.key);
-      if (song == null ||
-          !_available(song, active) ||
-          !db.hasOfflineCopy(song)) {
+      final song = _offline(item.key, active);
+      if (song == null) {
         if (i == saved.index) return false;
         continue;
       }
@@ -387,44 +561,45 @@ class AndroidCatalog {
 }
 
 mixin AndroidCatalogHandler on BaseAudioHandler {
-  AndroidCatalog? androidCatalog;
+  // AudioService can deliver requests before AudioSession, history, and
+  // the local session are ready. A failed startup resolves to null.
+  FutureOr<AndroidCatalog?> androidCatalog;
   Future<void> start(List<Track> tracks, int index);
 
-  void attachCatalog(AndroidCatalog catalog) {
-    androidCatalog = catalog;
-    catalog.services.library.addListener(catalog._changed);
-    catalog._changed();
-    catalog.bindQuick(start, pause);
+  // A browser can queue a selection before there is a track to pause.
+  // Browsing is independent: only a newer playback intent supersedes it.
+  int _selection = 0;
+  void cancelPendingAndroidPlay() => ++_selection;
+
+  Future<void> _select(String? Function(AndroidCatalog) findId) async {
+    final request = ++_selection;
+    final catalog = await androidCatalog;
+    if (catalog == null || request != _selection) return;
+    final id = findId(catalog);
+    if (id != null) await catalog.select(id, start);
   }
 
   @override
   Future<List<MediaItem>> search(
     String query, [
     Map<String, dynamic>? extras,
-  ]) async => androidCatalog?.search(query) ?? const [];
+  ]) async => (await androidCatalog)?.search(query) ?? const [];
 
   @override
-  Future<void> playFromSearch(
-    String query, [
-    Map<String, dynamic>? extras,
-  ]) async {
-    final match = androidCatalog?.search(query).firstOrNull;
-    if (match != null) await playFromMediaId(match.id);
-  }
+  Future<void> playFromSearch(String query, [Map<String, dynamic>? extras]) =>
+      _select((catalog) => catalog.search(query).firstOrNull?.id);
 
   @override
   Future<List<MediaItem>> getChildren(
     String parentMediaId, [
     Map<String, dynamic>? options,
-  ]) async => androidCatalog?.children(parentMediaId) ?? const [];
+  ]) async => (await androidCatalog)?.children(parentMediaId) ?? const [];
   @override
   Future<MediaItem?> getMediaItem(String mediaId) async =>
-      androidCatalog?.item(mediaId);
+      (await androidCatalog)?.item(mediaId);
   @override
   Future<void> playFromMediaId(
     String mediaId, [
     Map<String, dynamic>? extras,
-  ]) async {
-    await androidCatalog?.select(mediaId, start);
-  }
+  ]) => _select((_) => mediaId);
 }

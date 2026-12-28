@@ -20,6 +20,8 @@ class _Player extends Fake with ChangeNotifier implements QueuePlayer {
   @override
   int index = 0;
   @override
+  int? get nextQueueIndex => index + 1 < tracks.length ? index + 1 : null;
+  @override
   Track? get current => tracks.isEmpty ? null : tracks[index];
   @override
   bool playing = true;

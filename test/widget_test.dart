@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart'
+    show MethodCall, MethodChannel, MissingPluginException, PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -15,6 +17,7 @@ import 'package:openm/core/service.dart';
 import 'package:openm/core/library.dart';
 import 'package:openm/core/track.dart';
 import 'package:openm/main.dart';
+import 'package:openm/playback/android_catalog.dart';
 import 'package:openm/playback/player.dart';
 import 'package:openm/ui/connection_form.dart';
 import 'package:openm/ui/drift_launch.dart';
@@ -122,10 +125,11 @@ class _Gateway extends Gateway {
   bool captureLyrics = false;
   final lyricRequests = <String, Completer<String?>>{};
   int coverRequests = 0;
+  Future<Uint8List?>? coverResponse;
   @override
-  Future<Uint8List?> artwork(Track track) async {
+  Future<Uint8List?> artwork(Track track) {
     coverRequests++;
-    return null;
+    return coverResponse ?? Future.value();
   }
 
   @override
@@ -249,7 +253,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byType(Sleeve), findsOneWidget);
+      expect(find.byType(BrandMark), findsOneWidget);
     }
 
     await show(first);
@@ -265,6 +269,89 @@ void main() {
     second.close();
     await show(second);
     expect(second.coverRequests, 1);
+  });
+
+  testWidgets('歌曲缺图、取图失败或解码中显示默认封面，首帧就绪才替换', (tester) async {
+    final source = _Gateway(() => 'https://music.example');
+    addTearDown(source.close);
+    final marker = find.byType(BrandMark);
+    const large = 240.0;
+    Future<void> show(String id, {bool local = false}) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: Cover(
+              Track(
+                id: id,
+                title: id,
+                artist: '听澜',
+                source: local ? MusicSource.local : MusicSource.kugou,
+              ),
+              gateway: source,
+              size: local ? 44 : large,
+            ),
+          ),
+        ),
+      );
+    }
+
+    await show('本地', local: true);
+    expect(marker, findsOneWidget);
+    expect(tester.getCenter(marker), tester.getCenter(find.byType(Cover)));
+    expect(source.coverRequests, 0);
+    final first = Completer<Uint8List?>();
+    source.coverResponse = first.future;
+    await show('第一首');
+    expect(marker, findsOneWidget);
+    final second = Completer<Uint8List?>();
+    source.coverResponse = second.future;
+    await show('第二首');
+    expect(source.coverRequests, 2);
+    first.complete(Uint8List.fromList([1, 2, 3]));
+    await tester.pump();
+    expect(find.byType(Image), findsOneWidget);
+    expect(marker, findsOneWidget);
+    second.completeError(StateError('取图失败'));
+    await tester.pumpAndSettle();
+    expect(marker, findsOneWidget);
+    source.coverResponse = Future.value(Uint8List(0));
+    await show('第三首');
+    await tester.pumpAndSettle();
+    expect(source.coverRequests, 3);
+    expect(marker, findsOneWidget);
+    expect(tester.getCenter(marker), tester.getCenter(find.byType(Cover)));
+
+    // Control the image stream independently of the artwork request.
+    Future<Completer<ImageInfo>> decode(String id) async {
+      final bytes = Uint8List.fromList([1, 2, 3]);
+      final pixels = (large * tester.view.devicePixelRatio).round();
+      final key = await ResizeImage(
+        MemoryImage(bytes),
+        width: pixels,
+        height: pixels,
+      ).obtainKey(ImageConfiguration.empty);
+      final frame = Completer<ImageInfo>();
+      imageCache.putIfAbsent(
+        key,
+        () => OneFrameImageStreamCompleter(frame.future),
+      );
+      source.coverResponse = Future.value(bytes);
+      await show(id);
+      await tester.pumpAndSettle();
+      expect(marker, findsOneWidget);
+      return frame;
+    }
+
+    final valid = await decode('有封面');
+    valid.complete(ImageInfo(image: (await tester.runAsync(createTestImage))!));
+    await tester.pumpAndSettle();
+    expect(marker, findsNothing);
+    expect(tester.getSize(find.byType(RawImage)), const Size.square(large));
+    final broken = await decode('损坏');
+    broken.completeError(StateError('解码失败'));
+    await tester.pumpAndSettle();
+    expect(marker, findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Meting 登录后直达聚合搜索，切换本地不会自动请求', (tester) async {
@@ -391,6 +478,251 @@ void main() {
     expect(player.current, isNull);
     expect(find.text('选择音乐来源'), findsOneWidget);
     expect(library.lastService, ServiceKind.local);
+  });
+
+  group('Android 车载冷启动', () {
+    void lifecycle(WidgetTester tester, AppLifecycleState state) {
+      final binding = tester.binding;
+      final original = binding.lifecycleState ?? AppLifecycleState.resumed;
+      addTearDown(() => binding.handleAppLifecycleStateChanged(original));
+      binding.handleAppLifecycleStateChanged(state);
+    }
+
+    testWidgets('无 Activity 可先离线选播，手机接入不重建播放或覆盖进度', (tester) async {
+      final file = makeWave(dir);
+      await tester.runAsync(() => library.importFiles([file.path]));
+      final song = library.tracks.single;
+      library.rememberService(ServiceProfile.local);
+      library.savePlayback([song, song], 1, Duration.zero, RepeatMode.off);
+      final services = AndroidConnections(
+        library,
+        client: () => MockClient((_) async => fail('不应请求网络')),
+      );
+      addTearDown(services.leave);
+      lifecycle(tester, AppLifecycleState.detached);
+      var initializations = 0;
+      DriftLaunch? launch;
+      final catalog = services.catalog;
+      final pending = prepareAndroidLaunch(() async {
+        initializations++;
+        await catalog.restoreLocalForVehicle();
+        return ServiceHome(
+          services: services,
+          player: player,
+          onLeave: player.stop,
+        );
+      }).then((widget) => launch = widget);
+      await tester.pump();
+      expect(initializations, 1);
+      expect(player.current, isNull);
+      final gateway = services.current!.gateway;
+      final match = catalog.search(song.title).single;
+      expect(await catalog.select(match.id, player.start), isTrue);
+      const position = Duration(milliseconds: 50);
+      await player.seek(position);
+      final queue = player.tracks;
+      expect(queue.single.key, song.key);
+      expect(launch, isNull);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(OpenM(home: await pending));
+      await tester.pumpAndSettle();
+      expect(find.byType(Shell), findsOneWidget);
+      expect(find.text('继续播放'), findsNothing);
+      expect(services.current!.gateway, same(gateway));
+      expect(player.tracks, same(queue));
+      expect(player.playing, isTrue);
+      expect(player.position, position);
+      expect(initializations, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('手机已可见时立即挂载，不等待音频初始化或窗口焦点', (tester) async {
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        lifecycle(tester, state);
+        final ready = Completer<Widget>();
+        var calls = 0;
+        final launch = await prepareAndroidLaunch(() {
+          calls++;
+          return ready.future;
+        });
+        const content = SizedBox.shrink();
+        ready.complete(content);
+        expect(await launch.initialize(), same(content));
+        expect(await launch.initialize(), same(content));
+        expect(calls, 1);
+      }
+    });
+
+    testWidgets('后台初始化失败等手机可见后才显示本地化提示', (tester) async {
+      lifecycle(tester, AppLifecycleState.paused);
+      final preferences = AppPreferences()..setLanguage(AppLanguage.en);
+      addTearDown(preferences.dispose);
+      DriftLaunch? launch;
+      var calls = 0;
+      final pending = prepareAndroidLaunch(() {
+        calls++;
+        throw StateError('/private/fixture?token=test-only');
+      }).then((widget) => launch = widget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+      expect(launch, isNull);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpWidget(
+        OpenM(preferences: preferences, home: await pending),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Could not start'), findsOneWidget);
+      expect(find.textContaining('test-only'), findsNothing);
+      expect(calls, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  });
+
+  group('CarPlay 冷启动', () {
+    const car = MethodChannel('app.openm/car-catalog');
+    late Completer<void> phone;
+    late AppPreferences preferences;
+    final reloads = <MethodCall>[];
+
+    void connect(WidgetTester tester) {
+      phone = Completer<void>();
+      preferences = AppPreferences();
+      addTearDown(preferences.dispose);
+      reloads.clear();
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(car, (call) async {
+        if (call.method == 'waitForPhone') {
+          await phone.future;
+        } else {
+          reloads.add(call);
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(car, null));
+    }
+
+    testWidgets('车机先选播，手机晚接入沿用同一服务、队列和进度', (tester) async {
+      connect(tester);
+      final file = makeWave(dir);
+      await tester.runAsync(() => library.importFiles([file.path]));
+      final song = library.tracks.single;
+      library.rememberService(ServiceProfile.local);
+      library.savePlayback(
+        [song, song],
+        1,
+        const Duration(milliseconds: 20),
+        RepeatMode.off,
+      );
+      final services = AndroidConnections(
+        library,
+        client: () => MockClient((_) async => fail('意外联网')),
+      );
+      addTearDown(services.leave);
+      final catalog = services.catalog;
+      addTearDown(catalog.unbindCarPlay);
+      var initializations = 0;
+      DriftLaunch? launch;
+      final pending = prepareIOSLaunch(preferences, () async {
+        initializations++;
+        await catalog.restoreLocalForVehicle();
+        await catalog.bindCarPlay(player.start, preferences: preferences);
+        return ServiceHome(
+          services: services,
+          player: player,
+          onLeave: player.stop,
+        );
+      }).then((widget) => launch = widget);
+      await tester.pump();
+      expect(launch, isNull);
+      expect(initializations, 1);
+      expect(reloads.single.method, 'reload');
+      expect(reloads.single.arguments['reset'], isTrue);
+      expect(player.current, isNull);
+      final active = services.current!.gateway;
+      final offline = catalog.children('root').last.id;
+      final id = catalog.children(offline).single.id;
+      final reply = await tester.binding.defaultBinaryMessenger
+          .handlePlatformMessage(
+            car.name,
+            car.codec.encodeMethodCall(MethodCall('play', id)),
+            null,
+          );
+      expect(car.codec.decodeEnvelope(reply!), isTrue);
+      const position = Duration(milliseconds: 50);
+      await player.seek(position);
+      final queue = player.tracks;
+      expect(queue.single.key, song.key);
+      expect(launch, isNull);
+
+      phone.complete();
+      await tester.pumpWidget(
+        OpenM(preferences: preferences, home: await pending),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(Shell), findsOneWidget);
+      expect(find.text('继续播放'), findsNothing);
+      expect(
+        tester.widget<ServiceHome>(find.byType(ServiceHome)).player,
+        same(player),
+      );
+      expect(services.current!.gateway, same(active));
+      expect(player.tracks, same(queue));
+      expect(player.playing, isTrue);
+      expect(player.position, position);
+      expect(initializations, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('初始化失败只通知一次，车机和手机按当前语言提示且不显示原始错误', (tester) async {
+      connect(tester);
+      preferences.setLanguage(AppLanguage.en);
+      final failure = StateError('/private/fixture?token=test-only');
+      var initializations = 0;
+      final pending = prepareIOSLaunch(preferences, () {
+        initializations++;
+        throw failure;
+      });
+      await tester.pump();
+      expect(reloads.single.method, 'reload');
+      expect(reloads.single.arguments, {
+        'reset': true,
+        'failed': true,
+        'labels': {
+          'title': 'Tinglan',
+          'error': 'Could not start. When parked, reopen Tinglan on iPhone.',
+        },
+      });
+      phone.complete();
+      final launch = await pending;
+      await expectLater(launch.initialize(), throwsA(same(failure)));
+      await tester.pumpWidget(OpenM(preferences: preferences, home: launch));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Could not start'), findsOneWidget);
+      expect(find.textContaining('test-only'), findsNothing);
+      expect(initializations, 1);
+      expect(reloads, hasLength(1));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('车载通道缺失或异常不阻塞手机启动', (tester) async {
+      final preferences = AppPreferences();
+      addTearDown(preferences.dispose);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      addTearDown(() => messenger.setMockMethodCallHandler(car, null));
+      const home = SizedBox.shrink();
+      for (final missing in [true, false]) {
+        messenger.setMockMethodCallHandler(car, (call) async {
+          if (missing) throw MissingPluginException();
+          throw PlatformException(code: 'unavailable');
+        });
+        final launch = await prepareIOSLaunch(preferences, () async => home);
+        expect(await launch.initialize(), same(home));
+      }
+    });
   });
 
   group('冷启动恢复服务', () {
@@ -2704,6 +3036,8 @@ void main() {
       expect(player.positions.hasListener, size.width >= 760);
       await tap(tester, find.byTooltip('播放队列'));
       await tap(tester, find.byTooltip('停止并清空'));
+      expect(player.tracks, hasLength(2));
+      await tap(tester, find.text('停止并清空'));
       expect(find.byType(MiniPlayer), findsNothing);
     });
   }

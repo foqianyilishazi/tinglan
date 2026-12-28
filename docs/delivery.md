@@ -6,6 +6,8 @@
 
 - Android：`java tool/AndroidSigning.java aab tinglan-release.p12` 使用已有密钥打商店包，换成 `apk` 打直装包。核对独立保存的正式指纹，密码只在本机弹窗输入。`bash tool/verify-android-bundle.sh 文件.aab` 使用 JDK 17+、AGP 8.11.1 的 Gradle 缓存检查 protobuf 清单、ARM64 库及逐项 JAR 签名；与 APK 共用 `OPENM_ANDROID_CERT_SHA256`。
 - iOS：先运行 `bash tool/package-ios-release.sh preflight`，检查本机工具和发行身份。存在多个团队时，通过本机环境变量 `OPENM_IOS_TEAM_ID` 指定团队；不要将团队配置写入仓库。预检不代表描述文件有效。
+  - 开发者确认主应用 `com.fengshang.openm` 与小组件 `com.fengshang.openm.ListeningWidget` 已注册，主应用已开启 Apple 授予的 CarPlay Audio App（CarPlay framework）能力。同团队、用途匹配的有效证书可复用，但两个目标仍各需匹配的描述文件。新应用不能覆盖旧 ID 的安装，也不会自动迁移曲库和登录信息；迁移前保留旧应用和原始音频。
+  - 仅 Runner 声明车载权限。IPA 校验要求主应用的最终签名和内嵌描述文件均含布尔值为 `true` 的 `com.apple.developer.carplay-audio`，小组件两处均不得含此项。另核对后台音频、`PhoneSceneDelegate` / `CarPlaySceneDelegate` 双场景及未自动装载 Main storyboard。
   - `bash tool/package-ios-release.sh rehearse /路径/Tinglan.xcarchive` 校验归档的应用 ID、版本和团队，临时导出并验签，完成后删除临时 IPA。不启用描述文件更新。
   - 仅获准让 Xcode 联网更新描述文件时运行 `bash tool/package-ios-release.sh build`。从源码归档，固定本地导出，不自动改构建号、不上传。版本目录或候选根目录已有同名 IPA 时停止。独立验包使用 `bash tool/verify-ios-release.sh 文件.ipa`；设置上述团队变量可额外核对预期团队。
 - macOS：在具有 `aarch64-apple-darwin` 和 `x86_64-apple-darwin` 的 Rust 工具链环境执行 `bash tool/build-macos-universal.sh`，再执行 `bash tool/package-macos-release.sh local universal`。每个 Mach-O 都要有两种架构，Rust 两个导出也要逐架构通过。`bash tool/package-macos-release.sh preflight` 仅检查工具、Developer ID 身份和公证档案名，不联网验证凭据。正式配置见下文；仅获准提交时才用 `notarize universal`。
@@ -55,7 +57,7 @@ python3 tool/verify-candidates.py 50998287285 6b02769a2836710062f5a7633c7efac592
 
 ### 0.1.8+9 本地候选包（未发布）
 
-- iOS：主应用与 ListeningWidget 已导出 App Store Connect 分发签名 IPA，未上传。执行 `bash tool/verify-ios-release.sh <ipa>` 检查签名、描述文件、团队一致性、应用标识、版本、调试权限与 Rust 框架。此包不是可直接侧载的开发包；TestFlight、真机验收和 CarPlay 授权独立进行。
+- iOS：此前以旧主应用 ID `app.openm.openm` 导出过含 ListeningWidget 的 App Store Connect 分发签名 IPA，未上传，不可直接侧载。新 ID 需重新归档、导出并执行 `bash tool/verify-ios-release.sh <ipa>` 检查签名、描述文件、团队一致性、应用标识、版本、调试权限与 Rust 框架。旧包不作为新 ID 的验签依据。
 - Android：ARM64 迁移调试包已核对应用 ID、签名证书与 v0.1.7 发布附件一致，构建号由 8 增至 9。它不是正式签名包，未做真机覆盖安装验证。
 - macOS ARM64：`local-adhoc` ZIP 仅用于本地测试，已复验归档签名完整性，未经 Developer ID 签名和公证，不作为正式安装包。
 - Windows x64 已在临时构建机安装并检查窗口响应；Ubuntu 24.04 amd64 已解包并在虚拟显示器下启动 12 秒。两者还需真实播放及升级验收。仅手动触发 GitHub Actions 的 `Desktop candidates`，不会发布 Release 或上传移动端包。
@@ -144,7 +146,8 @@ bash tool/package-android-release.sh
 ```
 
 - 校验脚本检查应用 ID、版本、禁用调试、压缩完整性、ZIP 对齐、ARM64 核心库、签名和证书指纹。仅在通过后记录 APK 摘要。正式密钥与调试密钥不同，不能直接覆盖调试安装；先验证迁移和备份，再安排切换。
-- iOS 已完成本地发行 IPA 签名，未上传。macOS 按上文编译 ARM64 Release，再执行 `bash tool/package-macos-release.sh local` 做离线演练。正式分发须在 Xcode 配置 Developer ID Application，使用 `security find-identity -v -p codesigning` 核对并设置 `OPENM_MAC_CERT_SHA1`（40 位证书指纹）。执行 `xcrun notarytool store-credentials openm-notary` 交互保存凭据，设置 `OPENM_NOTARY_PROFILE=openm-notary`。仅在允许向 Apple 提交 macOS 包时运行 `bash tool/package-macos-release.sh notarize`。脚本逐层签名、公证、装订并复验归档，不上传 iOS 包。新机器安装仍需实测。
+- iOS 旧 ID 的发行 IPA 已在本地签名，未上传；新 ID 尚未验签。
+- macOS 按上文编译 ARM64 Release，再执行 `bash tool/package-macos-release.sh local` 做离线演练。正式分发须在 Xcode 配置 Developer ID Application，使用 `security find-identity -v -p codesigning` 核对并设置 `OPENM_MAC_CERT_SHA1`（40 位证书指纹）。执行 `xcrun notarytool store-credentials openm-notary` 交互保存凭据，设置 `OPENM_NOTARY_PROFILE=openm-notary`。仅在允许向 Apple 提交 macOS 包时运行 `bash tool/package-macos-release.sh notarize`。脚本逐层签名、公证、装订并复验归档，不上传 iOS 包。新机器安装仍需实测。
 - 真实 Meting 联调仅在 macOS 手动运行。用“钥匙串访问”新建密码项目：名称 `openm-meting`，账户为受信任的完整主机名（不含协议和路径），密码为该站 Token。确保安装 `ffprobe`，将下方示例主机替换为该账户。凭据不放进环境变量、启动参数、仓库或附件。一次聚合搜索，每源首条分别探测音频片段、歌词、封面；不跟随媒体重定向，不代替真机播放验收。
 
 ```sh
@@ -193,6 +196,34 @@ flutter test --no-pub --dart-define=OPENM_METING_HOST=music.example --dart-defin
 - **自动化**：Flutter 464 项（含 4 项可选本机 HTTPS 测试）、Rust 5 项通过。137 个 Dart 文件格式与严格分析、Rust fmt 和 Clippy 通过。
 - **构建**：五个文件的完整性和 SHA-256 通过；Android 调试签名 v2、ZIP 16 KB 对齐通过；macOS 与 iOS 模拟器解压后签名深检通过。两份 iOS 包中主程序、调试动态库与各 framework 的目标平台已逐一核对，真机包未签名。
 
+## 短切歌与交叉淡化：数字回录
+
+以下命令只生成或读取本地 WAV，不连接设备、不录音。每轮使用新目录。**获得授权后**再导入设备，低音量、同一采样时钟数字回录，只录测试信号，不录麦克风、来电或第三方内容。按文件名顺序播放一次，关闭循环、随机、睡眠、ReplayGain、均衡器和手动播放渐变，保持正常速度和固定音量。回录格式为 48 kHz、16 位 PCM WAV，单声道或立体声（只分析左声道）。
+
+**自然切歌**：设「曲间交叉淡化」为 0 秒，顺序播放 `01.wav`、`02.wav`，完整回录一次，不超过 15 秒。
+
+```sh
+python3 -B tool/audio_probe.py generate "$HOME/tinglan-join-01"
+# 完成回录后：
+python3 -B tool/audio_probe.py measure "$HOME/tinglan-join-01/capture.wav"
+```
+
+净偏移为正表示增加帧，为负表示丢帧，受时钟漂移影响。两处标记之间如有至少 1 ms 的连续零样本，另报最长一段。等长静音可能净偏移为零；噪声、抖动或等长的非静音替换不一定能检出。退出码 0 仅表示测量完成，不保证无缝。
+
+**连续交叉淡化**：Android、iOS 或 macOS 上使用下面的三段本机测试音（每段 12 秒），设「曲间交叉淡化」为 4 秒，再按 `01.wav`、`02.wav`、`03.wav` 顺序播放。使用新的回录，保留首尾少量留白，总长不超过 45 秒。
+
+```sh
+python3 -B tool/audio_probe.py generate --crossfade "$HOME/tinglan-mix-01"
+# 完成回录后：
+python3 -B tool/audio_probe.py measure --crossfade "$HOME/tinglan-mix-01/capture.wav"
+```
+
+有效信号预期约 28 秒，交接在第 8–12 秒和 16–20 秒。工具按 100 ms 窗口测量 400、900、1700 Hz 分量。以各窗口最强分量中的第 20 高值为参考，两个相邻分量都超过其 10% 的窗口合计应各约 3.2 秒，并非淡化只持续了 3.2 秒。硬切也可能落在同一窗口内。任一分量与线性淡化预期相差超过参考幅度的 15% 时，列出异常窗口数和首次偏离时间，退出码为 1。退出码 2 表示输入错误或信号不足。阈值仅用于筛查，不能据此判定听感、排除短于一窗的毛刺或推断真实设备表现。
+
+**锁屏与中断另测**：用获准的本地音频，单独记录系统版本、构建号、输出路径、当时的队列位置和进度。锁屏切歌应只前进一项；耳机或蓝牙断开应保持暂停，不自动改用扬声器；来电结束仅在系统允许且播放意图未改变时继续。中断期间再按暂停、切歌或停止，旧恢复请求都不得抢播。不要将这些有意中断的场次混入连续播放回录。
+
+离线自检：`python3 -B tool/audio_probe.py self-test`、`python3 -B tool/test_audio_probe.py`。`swift tool/audio_continuity.swift` 仅作 macOS 原生离线渲染参考，不代表应用或硬件输出。
+
 ## 八小时连续播放：采样与数字回录
 
 工具只处理本地文件，不连接设备、不录音。需要 Python 3 和带 `silencedetect`、`astats` 的 FFmpeg。每轮使用新的私有目录，不提交回录、日志或账号信息。
@@ -211,6 +242,49 @@ python3 tool/playback_soak.py analyze "$HOME/tinglan-soak-01/session.json" "$HOM
 
 工具回归：`python3 -B tool/test_playback_soak.py`；短切歌探针自检：`python3 tool/audio_probe.py self-test`。
 
+## Android 车载验收
+
+Android Auto 已接入源码，尚未做 [Desktop Head Unit（DHU）](https://developer.android.com/training/cars/testing/dhu)、手机或实车联调。华为 HiCar 和百度 CarLife+ 尚未确认独立音乐应用准入，未接入专属入口。以下是待验项目，不是既有候选包的测试结果。
+
+设备、安装和联调须另获授权，实车操作在停车状态进行。使用临时测试曲库，按平台分别记录构建来源、手机系统、车机型号与版本、连接方式、预期和实际结果。**系统媒体控制、独立车载入口、平台审核**分开判定；蓝牙、投屏或后台播放不能证明后两项通过。
+
+### Android Auto
+
+1. 对照 [Android 车载应用质量要求](https://developer.android.com/docs/quality-guidelines/car-app-quality)，先用 DHU 验证媒体入口、目录与「正在播放」，再在目标手机和实车上复测。手机先启动、车机先启动各测一次。车机首次请求可直接访问最近播放；只按偏好恢复本地曲库，不自动登录服务器或出声。无可恢复目标时，在手机选择曲库后目录应刷新；手机晚接入不得重置正在使用的队列和进度。
+2. 检查空库、最近、收藏、歌单、离线，以及简中、繁中、英语、日语和跟随系统。切换语言后目录和匿名曲名更新，不打断播放。准备至少 101 首离线曲目，每层浏览至多 100 项；用唯一关键词搜索列表外的第 101 首，核对查询、按 ID 选播、搜索点播和单曲队列。另测空结果及车机实际提供的语音入口。
+3. 在同一服务器的两个测试账号间切换，删除缓存或切换曲库后重试旧 ID。旧请求不得越权播放或改为联网取流；目录、搜索、队列及错误不暴露路径、服务端 ID、地址或凭据。连续选歌、手机换歌或等待中暂停、停止时，迟到的点播不得抢播。
+
+### 华为 HiCar
+
+[华为 HiCar 官网](https://consumer.huawei.com/cn/phones/hicar/)展示了智慧桌面上的部分音频应用，不是听澜获得准入的依据。先向华为确认独立音乐应用的申请渠道、主体和地区限制、支持的手机系统与车型、应用上架或授权条件，以及正式媒体接口、交互规范和测试方式。
+
+获准后按指定接口复用离线目录与播放会话。在支持的组合上验证智慧桌面或厂商指定入口能独立打开听澜，核对浏览选播、播放卡片、返回和重连。语音控制以获准的能力为准，另记录审核结果。
+
+### 百度 CarLife+
+
+[百度 CarLife+ 开放平台](https://carlife.baidu.com/carlife/caroem/start)公开流程面向手机厂商和车企／Tier 1，不能据此认定独立音乐应用可直接集成。先向百度确认应用合作通道、立项资格、支持的客户端与车型，以及适用的 SDK 或协议、车机交互（HMI）规范和认证要求。
+
+获准后只接入分配给应用方的接口，复用同一目录与播放会话。按约定连接方式验证应用入口、列表选播、播放页、按键回传和断连恢复；记录联调及认证结果，不能用手机投屏代替。
+
+### 共用媒体控制与中断
+
+- 分别从手机、系统媒体面板、蓝牙和方向盘发送可用指令。播放、暂停、上下曲、定位、停止应与手机队列一致，单次按键只执行一次。快进／快退每次 10 秒，不越过曲首和已知曲尾，暂停时定位不出声。记录车机未提供或系统未转发的指令。
+- 分别从播放和暂停状态验证来电与音频焦点变化。仅中断前在播放、歌曲未变、未取消且系统允许时恢复一次。中断期间暂停、停止、换歌或输出断开不得恢复旧曲。只记录状态和进度，不采集通话内容。
+- 区分车载界面断连与音频输出断开。输出断开应暂停，不转扬声器抢播；重连不得重复初始化、重复切歌或重放旧指令。
+
+未确认准入或未通过设备验收的平台不得标为已交付。
+
+## CarPlay Audio 验收
+
+当前仅完成源码接入和本地检查。目录、冷启动和通话中断使用临时曲库、模拟通道及假播放器；发行规则使用合成数据。未验证真实描述文件和新 ID 的最终签名。旧包、系统蓝牙播放或账户授权均不能替代以下验收。
+
+取得设备测试授权后，在停车状态下用测试曲库分别记录模拟器、真机和实车结果，注明构建号、iOS 版本、车机型号与连接方式。
+
+1. 手机先启动，再连接车机；反向再测。车机先启动时仅按偏好恢复本地曲库，不出声、不读取服务器登录。手机晚接入应保留车机已选的队列和进度。无可恢复目标时，停车后用手机选择曲库，车机应随之更新。
+2. 覆盖简中、繁中、英语、日语与跟随系统，检查明暗外观、空库、最近、收藏、歌单和离线。缓存缺失、解码失败或切换账号后，旧项目不得抢播或显示为选播成功。列表和系统媒体信息不得显示路径和凭据。
+3. 系统「正在播放」、锁屏和方向盘分别操作，核对暂停、继续、上下曲及可用的进度控制。单次按键只触发一次，历史更新不退出播放页。车机断开再连接不重复初始化或重放旧指令；音频输出断开时检查暂停，不应转扬声器抢播。
+4. 分别从播放中、已暂停状态验证来电。中断前正在播放、项目未变且系统允许时只恢复一次；系统拒绝、用户暂停、停止、切歌或输出断开时保持取消。只记录播放状态和进度，不采集通话内容。
+
 ## 真机验收清单
 
 1. 先断网，选「本地音乐」，导入两首歌曲，从歌单播放，拖到中段后暂停。退出并重启，确认直接打开本地音乐且不自动播放，点「继续播放」核对位置、顺序和循环模式。
@@ -228,4 +302,4 @@ python3 tool/playback_soak.py analyze "$HOME/tinglan-soak-01/session.json" "$HOM
 13. 用同一服务的两个测试账号分别搜索、播放。切回原账号后确认搜索词和播放历史不混用；重启应显示进度且不出声。点「继续播放」并检查当前曲目、模式、后续切歌。用 Navidrome 或 Subsonic 验证「最近添加」与网页端一致。
 14. Mac 播放时验证空格暂停、⌘ 加方向键切歌和调音量、⌘ + Shift + M 恢复静音前音量。输入带空格的歌名时应能正常输入，不影响音乐。
 
-个人服务器和设备实测、TestFlight 及正式发行尚未完成。CarPlay 尚未获得 entitlement，HiCar 资格尚未确认；不能将两者标记为可用。桌面安装包需分别记录原生构建、启动和设备验收结果。
+个人服务器和设备实测、TestFlight 及正式发行尚未完成。Android Auto 与 CarPlay Audio 已接入源码，设备验收见上文；华为 HiCar 和百度 CarLife+ 独立入口均待厂商确认。桌面安装包需分别记录原生构建、启动和设备验收结果。

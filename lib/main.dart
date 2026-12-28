@@ -17,20 +17,69 @@ import 'ui/drift_launch.dart';
 import 'ui/service_home.dart';
 import 'ui/style.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final preferences = AppPreferences();
-  runApp(
-    OpenM(
-      preferences: preferences,
-      home: DriftLaunch(initialize: () => _preparePlayer(preferences)),
+  Future<Widget> initialize() => _preparePlayer(preferences);
+  final Widget home;
+  if (Platform.isIOS) {
+    home = await prepareIOSLaunch(preferences, initialize);
+  } else if (Platform.isAndroid) {
+    home = await prepareAndroidLaunch(initialize);
+  } else {
+    home = DriftLaunch(initialize: initialize);
+  }
+  runApp(OpenM(preferences: preferences, home: home));
+}
+
+/// A MediaBrowser may start the cached engine without a phone Activity.
+/// Start audio immediately. Only mount the login UI once the Activity is
+/// visible (it may not yet have window focus when its first frame is due).
+Future<DriftLaunch> prepareAndroidLaunch(
+  Future<Widget> Function() initialize,
+) async {
+  final prepared = Future.sync(initialize);
+  prepared.ignore(); // DriftLaunch still receives the original error.
+  bool visible(AppLifecycleState? state) =>
+      state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+  if (!visible(WidgetsBinding.instance.lifecycleState)) {
+    final phone = Completer<void>();
+    final listener = AppLifecycleListener(
+      onStateChange: (state) {
+        if (visible(state) && !phone.isCompleted) phone.complete();
+      },
+    );
+    try {
+      await phone.future;
+    } finally {
+      listener.dispose();
+    }
+  }
+  return DriftLaunch(initialize: () => prepared);
+}
+
+/// CarPlay can be the only scene. Prepare audio without a frame, but don't
+/// mount ServiceHome (login prompts and network probes) until the phone opens.
+Future<DriftLaunch> prepareIOSLaunch(
+  AppPreferences preferences,
+  Future<Widget> Function() initialize,
+) async {
+  final prepared = Future.sync(initialize);
+  // Observe early failures without consuming the phone's original error.
+  unawaited(
+    prepared.then<void>(
+      (_) {},
+      onError: (Object _) => AndroidCatalog.startupFailed(preferences),
     ),
   );
+  await AndroidCatalog.waitForPhone();
+  return DriftLaunch(initialize: () => prepared);
 }
 
 Future<Widget> _preparePlayer(AppPreferences preferences) async {
   final home = await getApplicationSupportDirectory();
   final library = Library.open(home);
+  final browser = Platform.isAndroid ? Completer<AndroidCatalog?>() : null;
   try {
     preferences.bind(library);
     final services = Platform.isAndroid || Platform.isIOS
@@ -40,6 +89,7 @@ Future<Widget> _preparePlayer(AppPreferences preferences) async {
     final player = await createPlayer(
       catalog?.resolve ?? services.resolve,
       headers: services.streamHeaders,
+      androidCatalog: browser?.future,
       offlineFile: (song) => shareableAudio(library, song),
     );
     if (catalog != null) {
@@ -50,10 +100,8 @@ Future<Widget> _preparePlayer(AppPreferences preferences) async {
           resume: (songs, index, position) =>
               player.start(songs, index, initialPosition: position),
         );
-        unawaited(catalog.bindCarPlay(player.start));
-      } else {
-        player.attachCatalog(catalog);
       }
+      await catalog.restoreLocalForVehicle();
     }
     player.applyDefaultRepeat(preferences.defaultRepeatMode);
     preferences.addListener(
@@ -69,6 +117,23 @@ Future<Widget> _preparePlayer(AppPreferences preferences) async {
       library: library,
       currentGateway: () => services.current?.gateway,
     );
+    if (Platform.isIOS && catalog != null) {
+      unawaited(
+        catalog.bindCarPlay(
+          player.start,
+          preferences: preferences,
+          started: (song) =>
+              identical(player.current, song) &&
+              player.playing &&
+              player.error == null,
+        ),
+      );
+    }
+    if (browser != null && catalog != null) {
+      catalog.bindAndroid(preferences, player.updateAndroidTrackLabel);
+      catalog.bindQuick(player.start, player.pause);
+    }
+    browser?.complete(catalog);
     return ServiceHome(
       services: services,
       player: player,
@@ -76,6 +141,7 @@ Future<Widget> _preparePlayer(AppPreferences preferences) async {
       desktopPanels: desktopPanels,
     );
   } catch (_) {
+    if (browser != null && !browser.isCompleted) browser.complete(null);
     library.dispose();
     rethrow;
   }

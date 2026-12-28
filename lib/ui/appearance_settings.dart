@@ -273,7 +273,7 @@ class _LivePreviewCard extends StatelessWidget {
           const SizedBox(height: 14),
           Row(
             children: [
-              const Sleeve('preview-tinglan-wave', size: 48),
+              const DefaultCover(size: 48),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(

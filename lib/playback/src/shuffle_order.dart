@@ -51,6 +51,26 @@ class ShuffleOrder {
     return order;
   }
 
+  /// Promote a queue position, not a track ID. Moving an already played item
+  /// also moves the cursor so the current song stays selected.
+  void moveNext(int slot) {
+    final start = _cursor ~/ _count * _count;
+    final order = _indices.toList();
+    final from = order.indexOf(slot, start);
+    if (from < 0 || from == _cursor || from == _cursor + 1) return;
+    order.removeAt(from);
+    if (from < _cursor) _cursor--;
+    order.insert(_cursor + 1, slot);
+    // A changed first/last item can now touch the same position in the
+    // neighboring round. Only in that case regenerate that round on demand.
+    if (order.length > _count && order[_count - 1] == order[_count]) {
+      _cursor -= start;
+      _indices = List.unmodifiable(order.getRange(start, start + _count));
+    } else {
+      _indices = List.unmodifiable(order);
+    }
+  }
+
   /// After a queue edit preserve visited items and the remainder of this
   /// round. Only a user-requested "play next" overrides the next selection.
   void edit(

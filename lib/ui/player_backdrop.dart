@@ -5,8 +5,8 @@ import '../core/gateway.dart';
 import '../core/track.dart';
 import 'style.dart';
 
-/// Sample the cached cover once per song, never on progress ticks. Local
-/// artwork uses exactly the palette painted on its corresponding sleeve.
+/// Sample real artwork once per song, never on progress ticks. The fallback
+/// lighting is independent of the neutral default cover.
 class PlayerBackdrop extends StatefulWidget {
   const PlayerBackdrop({
     super.key,

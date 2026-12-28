@@ -1,19 +1,21 @@
 import AVKit
 import Flutter
-import MediaPlayer
 import UIKit
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
-  #if OPENM_CARPLAY_AUDIO
-  private var carCatalog: CarCatalog?
-  #endif
-
+@objc class AppDelegate: FlutterAppDelegate {
+  // Either scene can launch first. Only the phone attaches a Flutter view.
+  let engine = FlutterEngine(name: "Tinglan")
+  private(set) var carCatalog: CarPlayCatalog?
   static var quickChannel: FlutterMethodChannel?
   private let backup = BackupExporter()
 
-  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
-    let registry = engineBridge.pluginRegistry
+  override func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?
+  ) -> Bool {
+    guard engine.run() else { return false }
+    let registry = engine
     if let routes = registry.registrar(forPlugin: "TinglanAudioRoutes") {
       routes.register(AudioRouteFactory(), withId: "app.openm/audio-routes")
     }
@@ -37,13 +39,42 @@ import UIKit
     if let logins = registry.registrar(forPlugin: "TinglanServerLogins") {
       registerServerLogins(logins.messenger())
     }
-    // Opt in only for a future signed build with Apple's playable-content
-    // entitlement. Registration is not proof of CarPlay availability.
-    #if OPENM_CARPLAY_AUDIO
-    if let car = registry.registrar(forPlugin: "TinglanCarCatalog") {
-      carCatalog = CarCatalog(car.messenger())
+    carCatalog = CarPlayCatalog(engine.binaryMessenger)
+    return super.application(application, didFinishLaunchingWithOptions: options)
+  }
+}
+
+@objc(PhoneSceneDelegate)
+final class PhoneSceneDelegate: FlutterSceneDelegate {
+  private var app: AppDelegate? { UIApplication.shared.delegate as? AppDelegate }
+
+  override func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+                      options connectionOptions: UIScene.ConnectionOptions) {
+    guard let scene = scene as? UIWindowScene, let engine = app?.engine else { return }
+    // iPad may request another window; never steal the existing Flutter view.
+    guard engine.viewController == nil else {
+      UIApplication.shared.requestSceneSessionDestruction(session, options: nil)
+      return
     }
-    #endif
+    registerSceneLifeCycle(with: engine)
+    window = UIWindow(windowScene: scene)
+    window?.rootViewController = FlutterViewController(engine: engine, nibName: nil, bundle: nil)
+    window?.makeKeyAndVisible()
+    super.scene(scene, willConnectTo: session, options: connectionOptions)
+  }
+
+  override func sceneWillEnterForeground(_ scene: UIScene) {
+    super.sceneWillEnterForeground(scene)
+    if window != nil { app?.carCatalog?.phoneWillAppear() }
+  }
+
+  override func sceneDidDisconnect(_ scene: UIScene) {
+    super.sceneDidDisconnect(scene)
+    guard let engine = app?.engine, let root = window?.rootViewController,
+          root === engine.viewController else { return }
+    unregisterSceneLifeCycle(with: engine)
+    engine.viewController = nil
+    window = nil
   }
 }
 
@@ -67,96 +98,6 @@ private final class AudioRouteView: NSObject, FlutterPlatformView {
 
   func view() -> UIView { picker }
 }
-
-#if OPENM_CARPLAY_AUDIO
-// The phone scene does not declare a CarPlay scene.
-// MediaPlayer's synchronous data source reads only completed, redacted pages.
-private final class CarCatalog: NSObject, MPPlayableContentDataSource, MPPlayableContentDelegate {
-  private let channel: FlutterMethodChannel
-  private let manager = MPPlayableContentManager.shared()
-  private var pages: [String: [MPContentItem]] = [:]
-  private var generation = UUID()
-  private let unavailable = NSError(domain: "app.openm.carCatalog", code: 1)
-
-  init(_ messenger: FlutterBinaryMessenger) {
-    channel = FlutterMethodChannel(name: "app.openm/car-catalog", binaryMessenger: messenger)
-    super.init()
-    channel.setMethodCallHandler { [weak self] call, reply in
-      guard let self = self, call.method == "reload" else {
-        reply(FlutterMethodNotImplemented)
-        return
-      }
-      self.generation = UUID()
-      self.pages.removeAll()
-      self.manager.reloadData()
-      self.beginLoadingChildItems(at: IndexPath()) { [weak self] error in
-        if error == nil { self?.manager.reloadData() }
-      }
-      reply(nil)
-    }
-    manager.delegate = self
-    manager.dataSource = self
-  }
-
-  private func item(at path: IndexPath) -> MPContentItem? {
-    var parent = "root"
-    var item: MPContentItem?
-    for index in path {
-      guard let page = pages[parent], page.indices.contains(index) else { return nil }
-      item = page[index]
-      parent = page[index].identifier
-    }
-    return item
-  }
-
-  private func folder(at path: IndexPath) -> String? {
-    if path.isEmpty { return "root" }
-    guard let item = item(at: path), item.isContainer else { return nil }
-    return item.identifier
-  }
-
-  func numberOfChildItems(at indexPath: IndexPath) -> Int {
-    guard let parent = folder(at: indexPath) else { return 0 }
-    let count = pages[parent]?.count ?? 0
-    let context = manager.context
-    guard context.contentLimitsEnforced else { return count }
-    guard indexPath.count < context.enforcedContentTreeDepth else { return 0 }
-    return min(count, context.enforcedContentItemsCount)
-  }
-
-  func contentItem(at indexPath: IndexPath) -> MPContentItem? { item(at: indexPath) }
-
-  func beginLoadingChildItems(at indexPath: IndexPath, completionHandler: @escaping (Error?) -> Void) {
-    guard let parent = folder(at: indexPath) else { return completionHandler(unavailable) }
-    if pages[parent] != nil { return completionHandler(nil) }
-    channel.invokeMethod("children", arguments: parent) { [generation] result in
-      guard generation == self.generation, let rows = result as? [[String: Any]] else {
-        return completionHandler(self.unavailable)
-      }
-      self.pages[parent] = rows.compactMap { row in
-        guard let id = row["id"] as? String, let title = row["title"] as? String,
-              let playable = row["playable"] as? Bool else { return nil }
-        let item = MPContentItem(identifier: id)
-        item.title = title
-        item.subtitle = row["artist"] as? String
-        item.isPlayable = playable
-        item.isContainer = !playable
-        return item
-      }
-      completionHandler(nil)
-    }
-  }
-
-  func playableContentManager(_ contentManager: MPPlayableContentManager,
-                              initiatePlaybackOfContentItemAt indexPath: IndexPath,
-                              completionHandler: @escaping (Error?) -> Void) {
-    guard let item = item(at: indexPath), item.isPlayable else { return completionHandler(unavailable) }
-    channel.invokeMethod("play", arguments: item.identifier) { result in
-      completionHandler(result as? Bool == true ? nil : self.unavailable)
-    }
-  }
-}
-#endif
 
 private final class BackupExporter: NSObject, UIDocumentPickerDelegate {
   private var pending: FlutterResult?

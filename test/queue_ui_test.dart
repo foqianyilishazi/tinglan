@@ -45,8 +45,29 @@ class _Player extends Fake
   final added = <(Track, bool)>[];
   final removed = <int>[];
   final moves = <(int, int)>[];
+  final promoted = <int>[];
+  int? scheduled;
+  @override
+  int? get nextQueueIndex =>
+      scheduled ?? (index + 1 < tracks.length ? index + 1 : null);
   int next = 0;
   int? selected;
+  int stops = 0;
+
+  void replaceQueue(List<Track> songs) {
+    tracks = songs;
+    index = 0;
+    scheduled = null;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> stop() async {
+    stops++;
+    playing = false;
+    replaceQueue([]);
+  }
+
   @override
   Future<void> skipToQueueItem(int index) async {
     selected = index;
@@ -60,13 +81,22 @@ class _Player extends Fake
   @override
   Future<void> removeAt(int index) async {
     removed.add(index);
-    tracks.removeAt(index);
+    tracks = tracks.toList()..removeAt(index);
+    if (this.index > index || this.index == tracks.length) this.index--;
+    notifyListeners();
+  }
+
+  @override
+  void moveNext(int slot) {
+    promoted.add(slot);
+    scheduled = slot;
     notifyListeners();
   }
 
   @override
   void move(int from, int to) {
     moves.add((from, to));
+    tracks = tracks.toList();
     tracks.insert(to, tracks.removeAt(from));
     notifyListeners();
   }
@@ -196,6 +226,53 @@ void main() {
     expect(player.added, [(_song, true), (_song, false)]);
   });
 
+  testWidgets('清空队列需要确认，取消及过期的确认都不影响播放', (tester) async {
+    player.tracks = [_song, _song];
+    player.position = const Duration(seconds: 27);
+    await launch(tester, small: true);
+    await tap(tester, find.byTooltip('播放队列'));
+    await tap(tester, find.byTooltip('停止并清空'));
+    expect(player.stops, 0);
+    await tap(tester, find.text('取消'));
+    expect(player.position.inSeconds, 27);
+    expect(player.playing, isTrue);
+    expect(player.tracks, [_song, _song]);
+    await tap(tester, find.byTooltip('停止并清空'));
+    player.replaceQueue([_song, _song]);
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('停止并清空'));
+    expect(player.stops, 0);
+    expect(player.tracks, hasLength(2));
+    await tap(tester, find.byTooltip('停止并清空'));
+    await tap(tester, find.text('停止并清空'));
+    expect(player.stops, 1);
+    expect(player.tracks, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  Future<void> removeRow(WidgetTester tester, int row) async {
+    await tap(tester, find.byTooltip('队列操作').at(row));
+    await tap(tester, find.text('从队列移除'));
+  }
+
+  testWidgets('移除最后一首可取消，原队列被替换后确认不生效', (tester) async {
+    await launch(tester, small: true);
+    await tap(tester, find.byTooltip('播放队列'));
+    await removeRow(tester, 0);
+    expect(find.text('清空播放队列？'), findsOneWidget);
+    await tap(tester, find.text('取消'));
+    expect(player.removed, isEmpty);
+    await removeRow(tester, 0);
+    player.replaceQueue([_song]);
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('停止并清空'));
+    expect(player.removed, isEmpty);
+    expect(player.stops, 0);
+    expect(player.playing, isTrue);
+    expect(player.tracks, [_song]);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('重复项队列按下标拖动、移除；清空最后一首收起播放页', (tester) async {
     player.tracks = [_song, _song, _song];
     await launch(tester);
@@ -211,8 +288,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(player.moves, [(0, 2)]);
     for (final i in [1, 1, 0]) {
-      await tap(tester, find.byTooltip('从队列移除').at(i));
+      await removeRow(tester, i);
     }
+    expect(player.removed, [1, 1]);
+    expect(player.tracks, [_song]);
+    await tap(tester, find.text('停止并清空'));
     expect(player.removed, [1, 1, 0]);
     expect(find.byType(ReorderableListView), findsNothing);
     expect(find.byTooltip('收起播放器'), findsNothing);
@@ -230,6 +310,212 @@ void main() {
     library.cacheTrack(cached, file.path);
     return file;
   }
+
+  const moon = Track(id: 'moon', title: '夜航', artist: 'Echo', album: 'Tides');
+
+  Finder queueTitle(String title) =>
+      find.descendant(of: find.byType(SongRow), matching: find.text(title));
+
+  Future<void> search(WidgetTester tester, String query) async {
+    await tester.enterText(find.byType(TextField), query);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('搜索结果按原位置移到随机下一首，保留查询、重复项和暂停状态', (tester) async {
+    player.tracks = [_song, moon, cached, moon];
+    player.repeat = RepeatMode.shuffle;
+    player.playing = false;
+    await launch(tester);
+    await tap(tester, find.byTooltip('播放队列'));
+    await tap(tester, find.byTooltip('队列内搜索'));
+    await search(tester, 'echo');
+    final actions = find.byTooltip('队列操作');
+    await tap(tester, actions.last);
+    await tap(tester, find.text('移到下一首'));
+    expect(player.promoted, [3]);
+    expect(player.tracks, [_song, moon, cached, moon]);
+    expect(player.added, isEmpty);
+    expect(player.selected, isNull);
+    expect(player.playing, isFalse);
+    expect(find.text('2 / 4'), findsOneWidget);
+    expect(find.byTooltip('已排为下一首'), findsOneWidget);
+    await tap(tester, actions.last);
+    expect(find.text('已排为下一首'), findsOneWidget);
+    expect(find.text('移到下一首'), findsNothing);
+    await tap(tester, find.text('从队列移除'));
+    expect(player.removed, [3]);
+    expect(find.text('1 / 3'), findsOneWidget);
+    expect(find.text('夜航'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('相同内容的新队列不接受旧菜单的下一首或移除操作', (tester) async {
+    player.tracks = [_song, moon, moon];
+    await launch(tester);
+    await tap(tester, find.byTooltip('播放队列'));
+    for (final action in ['移到下一首', '从队列移除']) {
+      await tap(tester, find.byTooltip('队列操作').last);
+      player.replaceQueue([...player.tracks]);
+      await tester.pumpAndSettle();
+      await tap(tester, find.text(action));
+      expect(player.promoted, isEmpty);
+      expect(player.removed, isEmpty);
+    }
+    expect(player.tracks, [_song, moon, moon]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('队列内搜索只筛已加载项，追加后更新，按原位置选中重复歌曲', (tester) async {
+    player.tracks = [_song, moon, cached, moon];
+    player.hasQueueTail = true;
+    player.playing = false;
+    await launch(tester);
+    await tap(tester, find.byTooltip('播放队列'));
+    await tap(tester, find.byTooltip('队列内搜索'));
+    for (final query in ['夜航', ' ECHO ', 'tiDes']) {
+      await search(tester, query);
+      expect(queueTitle('夜航'), findsNWidgets(2));
+      expect(find.text('2 / 4+'), findsOneWidget);
+      expect(find.text('4'), findsOneWidget);
+      expect(find.byTooltip('拖动排序'), findsNothing);
+    }
+    await search(tester, '没有这首歌');
+    expect(find.text('队列里没有匹配的歌曲'), findsOneWidget);
+    await tap(tester, find.byTooltip('清空队列搜索'));
+    expect(find.byType(SongRow), findsNWidgets(4));
+    await search(tester, '夜航');
+    player.replaceQueue([...player.tracks, moon]);
+    await tester.pumpAndSettle();
+    expect(find.text('3 / 5+'), findsOneWidget);
+    expect(player.playing, isFalse);
+    expect(player.selected, isNull);
+    expect(player.added, isEmpty);
+    await tap(tester, queueTitle('夜航').last);
+    expect(player.selected, 4);
+    expect(player.tracks, [_song, moon, cached, moon, moon]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('队列内搜索与离线取交集，键盘弹出仍能操作，定位退出筛选', (tester) async {
+    player.tracks = [_song, cached, moon, cached];
+    player.playing = false;
+    player.hasQueueTail = true;
+    await launch(tester, small: true);
+    await tap(tester, find.byTooltip('播放队列'));
+    await tap(tester, find.byTooltip('队列内搜索'));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+    tester.view.padding = const FakeViewPadding(top: 24);
+    await search(tester, '夜航');
+    expect(find.byType(FilterChip).hitTestable(), findsOneWidget);
+    await tap(tester, find.byType(FilterChip));
+    expect(queueTitle('夜航'), findsNothing);
+    expect(find.text('0 / 4+'), findsOneWidget);
+    await search(tester, '离线');
+    final file = makeCache();
+    await tester.pumpAndSettle();
+    expect(find.text('2 / 4+').hitTestable(), findsOneWidget);
+    expect(
+      tester.getSize(find.byType(FilterChip)).height,
+      greaterThanOrEqualTo(48),
+    );
+    final visible = queueTitle('离线曲目').hitTestable();
+    expect(visible, findsOneWidget);
+    final keyboardTop =
+        (tester.view.physicalSize.height - tester.view.viewInsets.bottom) /
+        tester.view.devicePixelRatio;
+    expect(
+      tester.getBottomLeft(find.byType(SongRow).first).dy,
+      lessThanOrEqualTo(keyboardTop),
+      reason: '键盘上方应能完整看到第一首歌的歌名和歌手',
+    );
+    await tester.drag(visible, const Offset(0, -140));
+    await tester.pumpAndSettle();
+    expect(find.text('4').hitTestable(), findsOneWidget);
+    file.deleteSync();
+    await tap(tester, visible);
+    expect(player.selected, isNull);
+    expect(find.text('文件已移除，请重新下载或导入'), findsOneWidget);
+    tester.view.resetViewInsets();
+    await tap(tester, find.byTooltip('定位当前歌曲'));
+    expect(find.byType(TextField), findsNothing);
+    expect(find.byType(ReorderableListView), findsOneWidget);
+    expect(player.playing, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('离线失效提示只属于当前命中的歌曲，换词、换队列及重新下载后及时更新', (tester) async {
+    player.tracks = [_song, cached, cached];
+    final file = makeCache();
+    await launch(tester);
+    await tap(tester, find.byTooltip('播放队列'));
+    await tap(tester, find.byType(FilterChip));
+    await tap(tester, find.byTooltip('队列内搜索'));
+    await search(tester, '离线');
+    file.deleteSync();
+    await tap(tester, queueTitle('离线曲目').last);
+    final missing = find.text('文件已移除，请重新下载或导入');
+    final noMatch = find.text('队列里没有匹配的歌曲');
+    expect(missing, findsOneWidget);
+    expect(find.byType(SongRow), findsNothing);
+    await search(tester, '夜航');
+    expect(noMatch, findsOneWidget);
+    expect(missing, findsNothing);
+    library.markPlayed(cached);
+    await tester.pumpAndSettle();
+    await search(tester, '甲');
+    await tap(tester, find.byType(FilterChip));
+    expect(queueTitle('离线曲目'), findsNWidgets(2));
+    await tap(tester, find.byType(FilterChip));
+    expect(find.byType(SongRow), findsNothing);
+    expect(missing, findsOneWidget);
+    player.replaceQueue([moon]);
+    await tester.pumpAndSettle();
+    expect(noMatch, findsOneWidget);
+    expect(missing, findsNothing);
+    player.replaceQueue([moon, cached]);
+    makeCache();
+    await tester.pumpAndSettle();
+    expect(queueTitle('离线曲目').hitTestable(), findsOneWidget);
+    expect(player.selected, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('小屏大字可查看万首命中数并切换离线筛选', (tester) async {
+    player.tracks = List.filled(10000, _song);
+    player.hasQueueTail = true;
+    await launch(tester, small: true);
+    await tap(tester, find.byTooltip('播放队列'));
+    await tap(tester, find.byTooltip('队列内搜索'));
+    await search(tester, '潮汐');
+    expect(find.text('10000 / 10000+').hitTestable(), findsOneWidget);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+    await tester.pumpAndSettle();
+    expect(find.text('10000 / 10000+').hitTestable(), findsOneWidget);
+    expect(find.byType(FilterChip).hitTestable(), findsOneWidget);
+    await tap(tester, find.byType(FilterChip));
+    expect(find.text('0 / 10000+'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('万首队列搜索只构建可见行，关闭后回到原位置', (tester) async {
+    player.tracks = List.filled(10000, _song)..[30] = moon;
+    player.index = 9000;
+    await launch(tester);
+    await tap(tester, find.byTooltip('播放队列'));
+    await tap(tester, find.byTooltip('队列内搜索'));
+    await search(tester, '听澜');
+    expect(find.byType(SongRow).evaluate().length, lessThan(25));
+    await search(tester, 'echo');
+    expect(find.text('31'), findsOneWidget);
+    await tap(tester, find.byTooltip('关闭队列搜索'));
+    final current = find.descendant(
+      of: find.byType(ReorderableListView),
+      matching: find.byWidgetPredicate((w) => w is SongRow && w.selected),
+    );
+    expect(current.hitTestable(), findsOneWidget);
+    expect(player.selected, isNull);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('小屏离线筛选保持暂停、原队列和重复项位置', (tester) async {
     makeCache();

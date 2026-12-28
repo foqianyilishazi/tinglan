@@ -6,6 +6,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 
 import '../core/track.dart';
+import 'android_catalog.dart';
 import 'src/handler.dart';
 import 'src/protected_audio.dart';
 
@@ -22,17 +23,29 @@ export 'src/handler.dart'
 
 Future<PlaybackHandler>? _instance;
 
+const playbackServiceConfig = AudioServiceConfig(
+  androidNotificationChannelId: 'openm.playback',
+  androidNotificationChannelName: '听澜音乐播放',
+  androidNotificationIcon: 'drawable/ic_stat_tinglan',
+  androidStopForegroundOnPause: false,
+  fastForwardInterval: PlaybackHandler.seekInterval,
+  rewindInterval: PlaybackHandler.seekInterval,
+  androidBrowsableRootExtras: {'android.media.browse.SEARCH_SUPPORTED': true},
+);
+
 /// Call once at app startup. Concurrent callers share the first resolver.
 Future<PlaybackHandler> createPlayer(
   Future<Playable> Function(Track) resolve, {
   StreamHeaders? headers,
   String? Function(Track)? offlineFile,
-}) => _instance ??= _initialize(resolve, headers, offlineFile);
+  Future<AndroidCatalog?>? androidCatalog,
+}) => _instance ??= _initialize(resolve, headers, offlineFile, androidCatalog);
 
 Future<PlaybackHandler> _initialize(
   Future<Playable> Function(Track) resolve,
   StreamHeaders? headers,
   String? Function(Track)? offlineFile,
+  Future<AndroidCatalog?>? androidCatalog,
 ) async {
   if (Platform.isWindows || Platform.isLinux) {
     JustAudioMediaKit.ensureInitialized();
@@ -56,13 +69,8 @@ Future<PlaybackHandler> _initialize(
       createDeck: () => AudioPlayer(handleInterruptions: false),
       headers: headers,
       prepareAhead: const Duration(seconds: 12),
-    ),
-    config: const AudioServiceConfig(
-      androidNotificationChannelId: 'openm.playback',
-      androidNotificationChannelName: '听澜音乐播放',
-      androidNotificationIcon: 'drawable/ic_stat_tinglan',
-      androidStopForegroundOnPause: false,
-    ),
+    )..androidCatalog = androidCatalog,
+    config: playbackServiceConfig,
   );
   final session = await AudioSession.instance;
   await session.configure(const AudioSessionConfiguration.music());

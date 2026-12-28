@@ -15,6 +15,7 @@
 		41A37DB01C0AB8BF55E5767B /* ListeningWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 730AAAEBCFAB82B10FE417F2 /* ListeningWidget.appex */; };
 		5DF813011D31D1AD7310E54D /* ListeningWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5EA264A12EADE268E0C2DB3 /* ListeningWidget.swift */; };
 		74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74858FAE1ED2DC5600515810 /* AppDelegate.swift */; };
+		B735A781AE21047E8812BECF /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = B735A781AE21047E8812BECE /* CarPlaySceneDelegate.swift */; };
 		7B7B4A6A6AC3B9A93465138F /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6C3508F7D886F45E775BA12B /* Foundation.framework */; };
 		827A7A085DA14D768CF29174 /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8DBEDE3D683520A26868CB5D /* Pods_Runner.framework */; };
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
@@ -80,6 +81,8 @@
 		730AAAEBCFAB82B10FE417F2 /* ListeningWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ListeningWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Runner-Bridging-Header.h"; sourceTree = "<group>"; };
 		74858FAE1ED2DC5600515810 /* AppDelegate.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		B735A781AE21047E8812BECE /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
+		B735A781AE21047E8812BED0 /* Runner.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Runner.entitlements; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
 		824C1CDADC01F774DD5C3CF5 /* Pods-Runner.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.debug.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"; sourceTree = "<group>"; };
 		8DBEDE3D683520A26868CB5D /* Pods_Runner.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_Runner.framework; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -187,6 +190,8 @@
 				1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */,
 				1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */,
 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
+				B735A781AE21047E8812BECE /* CarPlaySceneDelegate.swift */,
+				B735A781AE21047E8812BED0 /* Runner.entitlements */,
 				C42F08EE87BB27E700118CE0 /* ServerLogins.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 			);
@@ -464,6 +469,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
+				B735A781AE21047E8812BECF /* CarPlaySceneDelegate.swift in Sources */,
 				C42F08EE87BB27E700118CE1 /* ServerLogins.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 				011CBB75983E79FDA1B580A5 /* QuickPlay.swift in Sources */,
@@ -564,6 +570,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
 				ENABLE_BITCODE = NO;
 				INFOPLIST_FILE = Runner/Info.plist;
@@ -571,7 +578,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.openm.openm;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fengshang.openm;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
@@ -588,7 +595,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.openm.openm.RunnerTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fengshang.openm.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -606,7 +613,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.openm.openm.RunnerTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fengshang.openm.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Runner.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Runner";
@@ -622,7 +629,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.openm.openm.RunnerTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fengshang.openm.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Runner.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Runner";
@@ -641,7 +648,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "听澜";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
-				PRODUCT_BUNDLE_IDENTIFIER = app.openm.openm.ListeningWidget;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fengshang.openm.ListeningWidget;
 				PRODUCT_NAME = ListeningWidget;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -768,6 +775,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
 				ENABLE_BITCODE = NO;
 				INFOPLIST_FILE = Runner/Info.plist;
@@ -775,7 +783,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.openm.openm;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fengshang.openm;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -790,6 +798,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
 				ENABLE_BITCODE = NO;
 				INFOPLIST_FILE = Runner/Info.plist;
@@ -797,7 +806,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.openm.openm;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fengshang.openm;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
@@ -817,7 +826,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "听澜";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
-				PRODUCT_BUNDLE_IDENTIFIER = app.openm.openm.ListeningWidget;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fengshang.openm.ListeningWidget;
 				PRODUCT_NAME = ListeningWidget;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -840,7 +849,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "听澜";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
-				PRODUCT_BUNDLE_IDENTIFIER = app.openm.openm.ListeningWidget;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fengshang.openm.ListeningWidget;
 				PRODUCT_NAME = ListeningWidget;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;

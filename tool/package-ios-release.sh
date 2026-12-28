@@ -47,7 +47,7 @@ import os, pathlib, plistlib, sys
 archive, version, dest = sys.argv[1:]
 team = os.environ['OPENM_IOS_TEAM_ID']
 info = plistlib.loads((pathlib.Path(archive) / 'Info.plist').read_bytes())['ApplicationProperties']
-if (info['CFBundleIdentifier'] != 'app.openm.openm' or info.get('Team') != team or
+if (info['CFBundleIdentifier'] != 'com.fengshang.openm' or info.get('Team') != team or
         info['CFBundleShortVersionString'] + '+' + info['CFBundleVersion'] != version):
     sys.exit('Wrong archive ID, team or version')
 options = dict(method='app-store-connect', destination='export', teamID=team, signingStyle='automatic',
