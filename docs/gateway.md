@@ -37,7 +37,7 @@ OpenM 的本地音乐无需任何服务。本页只涉及可选的在线功能�
 | `lyrics` | `lyricId`，缺省为歌曲 ID | `{"lyrics":"[00:01.20]第一句\n[00:03.00]第二句"}` |
 | `pic` | `artworkId`，缺省为歌曲 ID | `{"url":"https://media.example.org/cover.jpg"}` |
 
-缺少歌词返回 `{"lyrics":""}`，缺少封面可返回 `{"url":null}` 或 `{"url":""}`。响应标记 `success: false` 时不使用其中的数据；不要把资源 URL 放在歌词文本中。时长优先使用毫秒的 `durationMs`；其他兼容字段见 [README](../README.md)。
+缺少歌词返回 `{"lyrics":""}`，缺少封面可返回 `{"url":null}` 或 `{"url":""}`。响应标记 `success: false` 时不使用其中的数据；不要把资源 URL 放在歌词文本中。时长优先使用毫秒的 `durationMs`；其他兼容字段见[旧版 OpenM JSON 接口](guide.md#兼容模式旧版-openm-json-接口)。
 
 搜索结果的曲目编号依次取 `id`、`songId`、`mid`、`hash`，封面和歌词编号兼容 `pic_id`、`lyric_id`。只能用稳定编号，不接受空值、控制字符、超过 512 字节（UTF-8）的值、以 `//` 开头或含 `://` 的地址。无效字段会尝试下一个别名，没有有效曲目编号的记录会被过滤。适配器的单曲资源请求必须恰好各带一个 `server`、`type` 和 `id`，不带请求体；搜索关键词也限 512 字节。
 

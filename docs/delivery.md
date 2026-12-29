@@ -131,13 +131,13 @@ xcodebuild -workspace macos/Runner.xcworkspace -scheme Runner -configuration Rel
 
 ## 重建调试包
 
-在 Apple Silicon Mac 准备好 [Flutter、Rust 目标和平台依赖](../README.md#平台构建)，先运行 `flutter pub get`，再在项目根目录运行 `bash tool/build-client.sh`。默认从 `lib/main.dart` 构建通用客户端。在本机可用环境变量 `OPENM_DEFAULT_METING_URL` 指定不含凭据的 HTTPS 地址，不要把个人地址写入脚本。
+在 Apple Silicon Mac 准备好 [Flutter、Rust 目标和平台依赖](guide.md#平台构建)，先运行 `flutter pub get`，再在项目根目录运行 `bash tool/build-client.sh`。默认从 `lib/main.dart` 构建通用客户端。在本机可用环境变量 `OPENM_DEFAULT_METING_URL` 指定不含凭据的 HTTPS 地址，不要把个人地址写入脚本。
 
 只复核并重打现有调试产物可运行 `bash tool/package-client.sh`。脚本从 pubspec 获取版本，依次验证包版本、架构、签名状态和原生库符号，创建并校验 DMG，最终刷新 SHA-256 清单。Android SDK 默认取 `ANDROID_HOME`、`ANDROID_SDK_ROOT` 或 `~/Library/Android/sdk`，Build Tools 默认 36.0.0，可用 `ANDROID_BUILD_TOOLS` 指定版本。中间文件与旧清单保留在 `build/package.*/`，不纳入 Git。
 
 ## 客户端入口
 
-安装后冷启动先显示[漂流开场](tinglan-drift.mp4)，轻触可跳过。首次显示「选择音乐来源」，后续默认打开上次成功进入的服务。从 0.1.3 或更早版本升级，在线服务需手动进入一次。保留 Meting、Subsonic、Navidrome 和本地音乐，支持 **Jellyfin、Emby、Audio Station、Plex、WebDAV** 五个客户端直连入口。无需部署 OpenM 服务。选择对应服务，填写最终 HTTPS 地址和访问凭据，点「测试连接 → 进入」，或直接点「连接」。详见[各服务填写说明](../README.md#选择音乐来源)。
+安装后冷启动先显示[漂流开场](tinglan-drift.mp4)，轻触可跳过。首次显示「选择音乐来源」，后续默认打开上次成功进入的服务。从 0.1.3 或更早版本升级，在线服务需手动进入一次。保留 Meting、Subsonic、Navidrome 和本地音乐，支持 **Jellyfin、Emby、Audio Station、Plex、WebDAV** 五个客户端直连入口。无需部署 OpenM 服务。选择对应服务，填写最终 HTTPS 地址和访问凭据，点「测试连接 → 进入」，或直接点「连接」。详见[各服务填写说明](guide.md#选择音乐来源)。
 
 当前源码（不代表已发布的 v0.1.7 附件）：Meting 直连和 OpenM JSON 均不再选择默认音源。自建服务先升级网关，再更新客户端；直连第三方服务须支持不带 `server` 的搜索。结果逐首显示来源，播放、歌词和封面仍按该来源请求。请勿将个人配置版当作通用版分发。
 
