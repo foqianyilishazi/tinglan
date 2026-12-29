@@ -1,8 +1,14 @@
 # 听澜 · OpenM 交付记录
 
-## 0.2.0+11 候选版（未公开发布）
+## 0.2.0+11 · GitHub Release
 
-[发布说明与五端安装指南](release-0.2.0.md)。以下命令从项目根目录执行，不会发布 Release。
+[五端下载与 SHA256SUMS](https://github.com/foqianyilishazi/tinglan/releases/tag/v0.2.0) · [发布说明与安装指南](release-0.2.0.md)
+
+GitHub 渠道提供 Android ARM64 无签名 APK、iOS 真机无签名 IPA、macOS 通用 ad hoc ZIP、Windows x64 未签名 EXE 和 Ubuntu 24.04 amd64 DEB。移动端须自行签名，macOS 未公证。Windows 与 Ubuntu 由 `desktop.yml` 构建。本次不提供迁移调试包、商店包或正式证书签名的附件。
+
+## 内部候选包与证书签名流程（非 GitHub 附件）
+
+以下命令从项目根目录执行，不会发布 Release。八件套检查及 `--release` 需要额外的签名材料，不能用于验收上述无签名移动包。
 
 - Android：`java tool/AndroidSigning.java aab tinglan-release.p12` 使用已有密钥打商店包，换成 `apk` 打直装包。核对独立保存的正式指纹，密码只在本机弹窗输入。`bash tool/verify-android-bundle.sh 文件.aab` 使用 JDK 17+、AGP 8.11.1 的 Gradle 缓存检查 protobuf 清单、ARM64 库及逐项 JAR 签名；与 APK 共用 `OPENM_ANDROID_CERT_SHA256`。
 - iOS：先运行 `bash tool/package-ios-release.sh preflight`，检查本机工具和发行身份。存在多个团队时，通过本机环境变量 `OPENM_IOS_TEAM_ID` 指定团队；不要将团队配置写入仓库。预检不代表描述文件有效。

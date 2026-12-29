@@ -18,6 +18,7 @@ import '../playback/output_session.dart';
 import '../playback/player.dart';
 import 'audio_quality.dart';
 import 'desktop_controls.dart';
+import 'duo_viewport.dart';
 import 'playback_queue.dart';
 import 'player_backdrop.dart';
 import 'sleep_timer.dart';
@@ -459,6 +460,7 @@ class _NowPlayingState extends State<_NowPlaying> {
                   ? Center(child: Text(context.labels.empty))
                   : LayoutBuilder(
                       builder: (context, box) {
+                        final split = DuoViewport.isSplit(context);
                         final lyrics = _LyricsPanel(
                           key: _lyricsKey,
                           track: song,
@@ -466,9 +468,35 @@ class _NowPlayingState extends State<_NowPlaying> {
                           library: library,
                           gateway: gateway,
                           immersive: _immersive,
+                          previewLines: split && box.maxHeight < 540 ? 1 : 3,
                         );
                         if (_immersive) {
                           return _LyricsStage(player, gateway, library, lyrics);
+                        }
+                        // The artwork already occupies the other face when
+                        // partly folded. Keep transport above the fold here.
+                        if (split) {
+                          return Center(
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 8,
+                              ),
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 460,
+                                ),
+                                child: _Controls(
+                                  player,
+                                  song,
+                                  library,
+                                  gateway,
+                                  lyrics,
+                                  compact: true,
+                                ),
+                              ),
+                            ),
+                          );
                         }
                         final wide =
                             box.maxWidth >= 680 ||
@@ -787,6 +815,7 @@ class _LyricsPanel extends StatefulWidget {
   const _LyricsPanel({
     super.key,
     required this.immersive,
+    required this.previewLines,
     required this.track,
     required this.player,
     required this.library,
@@ -794,6 +823,7 @@ class _LyricsPanel extends StatefulWidget {
   });
 
   final bool immersive;
+  final int previewLines;
   final Track track;
   final Player player;
   final Library library;
@@ -885,7 +915,9 @@ class _LyricsPanelState extends State<_LyricsPanel>
     if (oldWidget.track.key != widget.track.key ||
         oldWidget.gateway != widget.gateway) {
       _load();
-    } else if (oldWidget.immersive && !widget.immersive) {
+    } else if (!widget.immersive &&
+        (oldWidget.immersive ||
+            oldWidget.previewLines != widget.previewLines)) {
       _follow();
     }
   }
@@ -1045,7 +1077,8 @@ class _LyricsPanelState extends State<_LyricsPanel>
         ),
       ),
       child: SizedBox(
-        height: math.min(lyrics.lines.length, 3) * _lineHeight,
+        height:
+            math.min(lyrics.lines.length, widget.previewLines) * _lineHeight,
         child: ListView.builder(
           key: ValueKey(widget.track.key),
           controller: _scroll,

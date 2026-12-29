@@ -6,7 +6,9 @@
 
 [听澜Music 技术支持](SUPPORT.md) · [问题反馈](https://github.com/foqianyilishazi/tinglan/issues) · [MIT 许可证](LICENSE)
 
-当前源码 **0.2.0+11**，尚未公开发布。查看[新版变化、安装和调试版换签指南](docs/release-0.2.0.md)或[构建与交付记录](docs/delivery.md)。已公开的 [v0.1.7](https://github.com/foqianyilishazi/tinglan/releases/tag/v0.1.7) 是调试版，不能直接用新版正式签名 APK 覆盖。
+**[下载听澜 v0.2.0](https://github.com/foqianyilishazi/tinglan/releases/tag/v0.2.0)**（构建号 11） · [更新内容与五端安装指南](docs/release-0.2.0.md) · [构建与交付记录](docs/delivery.md)
+
+GitHub 版的 Android APK 和 iOS IPA **均未签名，不能直接安装**。使用 Android v0.1.7 调试版的用户请保留原安装，不要卸载或清除数据。macOS 通用包仅做本地临时签名，未公证；Windows 安装程序未签名。
 
 ## 界面预览
 

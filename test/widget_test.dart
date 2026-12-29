@@ -5,7 +5,12 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
-    show MethodCall, MethodChannel, MissingPluginException, PlatformException;
+    show
+        EventChannel,
+        MethodCall,
+        MethodChannel,
+        MissingPluginException,
+        PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -21,6 +26,7 @@ import 'package:openm/playback/android_catalog.dart';
 import 'package:openm/playback/player.dart';
 import 'package:openm/ui/connection_form.dart';
 import 'package:openm/ui/drift_launch.dart';
+import 'package:openm/ui/duo_viewport.dart';
 import 'package:openm/ui/service_home.dart';
 import 'package:openm/ui/service_picker.dart';
 import 'package:openm/ui/now_playing.dart';
@@ -194,6 +200,84 @@ void main() {
     await tester.tap(finder);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('Duo 系统边栏切换和半折不丢失搜索内容、焦点或播放器', (t) async {
+    const outer = Size(466, 678);
+    const inner = Size(951, 669);
+    t.view.devicePixelRatio = 3;
+    t.view.physicalSize = outer * 3;
+    addTearDown(t.view.reset);
+    late MockStreamHandlerEventSink regions;
+    t.binding.defaultBinaryMessenger.setMockStreamHandler(
+      const EventChannel('app.openm/display-regions'),
+      MockStreamHandler.inline(
+        onListen: (_, sink) {
+          regions = sink;
+        },
+      ),
+    );
+    final session = ServiceHome(
+      services: ClientConnections(library),
+      player: player,
+      onLeave: player.stop,
+    );
+    await t.pumpWidget(
+      OpenM(
+        phoneSession: Future.value(session),
+        home: Shell(library: library, gateway: gateway, player: player),
+      ),
+    );
+    await t.pumpAndSettle();
+    final rail = find.byType(NavigationRail);
+    final sidebar = find.byType(MusicSidebar);
+    final bottom = find.byType(NavigationBar);
+    expect(bottom, findsOneWidget);
+    Future<void> resize(Size size, String edge, {bool folded = false}) async {
+      t.view.physicalSize = size * 3;
+      regions.success({
+        'width': size.width,
+        'height': size.height,
+        'verticalBar': edge,
+        'division': folded ? [444, 0, 484, 669] : [],
+        'occlusions': size == outer
+            ? [
+                [422, -1, 471, 57],
+              ]
+            : [],
+      });
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+    }
+
+    await resize(outer, 'right');
+    expect(bottom, findsNothing);
+    expect(t.getRect(rail).right, 422);
+    await tap(
+      t,
+      find
+          .descendant(of: rail, matching: find.byIcon(Icons.search_rounded))
+          .first,
+    );
+    await t.enterText(find.byType(TextField), '沿海');
+    final field = find.byType(EditableText);
+    final input = t.state<EditableTextState>(field);
+    await resize(inner, 'right');
+    expect(t.getRect(sidebar).right, inner.width);
+    await resize(inner, 'left', folded: true);
+    expect(t.getRect(rail).left, 0);
+    expect(t.getRect(field).right, lessThan(444));
+    expect(t.getRect(find.byType(DuoArtwork)).left, 484);
+    expect(t.widget<DuoArtwork>(find.byType(DuoArtwork)).player, same(player));
+    expect(player.current, isNull);
+    await resize(const Size(352, 600), 'left');
+    expect(bottom, findsOneWidget);
+    expect(rail, findsNothing);
+    await resize(outer, 'right');
+    expect(t.state(field), same(input));
+    expect(input.widget.controller.text, '沿海');
+    expect(input.widget.focusNode.hasFocus, isTrue);
+    expect(gateway.requests, isEmpty);
+  });
 
   Finder featureAction(String label) => find.descendant(
     of: find.byType(ListeningFeature),

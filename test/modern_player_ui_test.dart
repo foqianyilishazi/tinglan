@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import 'package:openm/core/l10n.dart';
 import 'package:openm/core/track.dart';
 import 'package:openm/playback/player.dart';
 import 'package:openm/ui/audio_quality.dart';
+import 'package:openm/ui/duo_viewport.dart';
 import 'package:openm/ui/now_playing.dart';
 import 'package:openm/ui/style.dart';
 import 'package:openm/ui/tracks.dart';
@@ -70,6 +72,115 @@ class _Player extends Fake with ChangeNotifier implements QueuePlayer {
 }
 
 void main() {
+  testWidgets('Duo 切屏和半折保持播放器、播放队列与沉浸歌词', (t) async {
+    const outer = Size(466, 678);
+    const inner = Size(951, 669);
+    const desk = Size(669, 951);
+    t.view.devicePixelRatio = 3;
+    t.view.physicalSize = outer * 3;
+    addTearDown(t.view.reset);
+    final events = StreamController<Object?>.broadcast();
+    final prefs = AppPreferences(language: AppLanguage.zhHans);
+    final temp = Directory.systemTemp.createTempSync('openm-duo-');
+    final library = Library.open(temp);
+    library.saveLyric(
+      _song,
+      '[00:01.00]第一行\n[00:30.00]前一行\n[01:00.00]当前行\n[01:15.00]后一行',
+    );
+    final gateway = Gateway(() => '');
+    final player = _Player();
+    addTearDown(() async {
+      await events.close();
+      prefs.dispose();
+      player.dispose();
+      gateway.close();
+      library.dispose();
+      temp.deleteSync(recursive: true);
+    });
+    await t.pumpWidget(
+      AppPreferencesScope(
+        preferences: prefs,
+        child: MaterialApp(
+          theme: playerTheme(
+            Brightness.light,
+          ).copyWith(platform: TargetPlatform.iOS),
+          builder: (_, child) => DuoViewport(
+            regions: events.stream,
+            companion: DuoArtwork(player: player, gateway: () => gateway),
+            child: child!,
+          ),
+          home: Scaffold(
+            bottomNavigationBar: MiniPlayer(player, library, gateway: gateway),
+          ),
+        ),
+      ),
+    );
+    Future<void> tap(Finder target) async {
+      await t.tap(target.hitTestable());
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+    }
+
+    Future<void> pose(Size size, [List<int> fold = const []]) async {
+      t.view.physicalSize = size * 3;
+      events.add({
+        'width': size.width,
+        'height': size.height,
+        'division': fold,
+        'occlusions': [],
+      });
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(player.current, same(_song));
+      expect(player.tracks.map((s) => s.id), ['1', '2']);
+    }
+
+    await t.pumpAndSettle();
+    await tap(find.text(_song.title));
+    final route = ModalRoute.of(t.element(find.byType(Slider)));
+    final labels = t.element(find.byType(Slider)).l10n;
+    final pause = find.byIcon(Icons.pause_rounded);
+    final play = find.byIcon(Icons.play_arrow_rounded);
+    await pose(inner);
+    expect(pause.hitTestable(), findsOneWidget);
+    await pose(inner, [438, 0, 479, 669]);
+    expect(t.getRect(find.byType(DuoArtwork)).right, 438);
+    expect(t.getRect(pause).left, greaterThan(479));
+    await tap(pause);
+    expect(player.playing, isFalse);
+    await tap(find.byTooltip(labels.queueTitle));
+    final close = find.byTooltip(labels.queueClose);
+    expect(t.getRect(close).left, greaterThan(479));
+    const safe = FakeViewPadding(top: 132, bottom: 102);
+    t.view.viewPadding = safe;
+    t.view.padding = safe;
+    await pose(desk, [0, 449, 669, 492]);
+    expect(t.getRect(close).top, greaterThan(492));
+    expect(find.text('Moon').hitTestable(), findsOneWidget);
+    await tap(close);
+    expect(player.playing, isFalse);
+    expect(t.getRect(play).top, greaterThan(492));
+    final current = find.text('当前行');
+    expect(current.hitTestable(), findsOneWidget);
+    expect(t.getRect(current).bottom, lessThanOrEqualTo(desk.height - 34));
+    expect(find.text('前一行').hitTestable(), findsNothing);
+    await tap(play);
+    expect(player.playing, isTrue);
+    await tap(find.byTooltip(labels.immersiveLyricsTooltip));
+    final exit = find.byTooltip(labels.exitImmersiveLyricsTooltip);
+    await pose(desk);
+    expect(exit.hitTestable(), findsOneWidget);
+    expect(current.hitTestable(), findsOneWidget);
+    t.view.resetViewPadding();
+    t.view.resetPadding();
+    await pose(outer);
+    expect(find.byType(DuoArtwork), findsNothing);
+    await tap(exit);
+    expect(ModalRoute.of(t.element(find.byType(Slider))), same(route));
+    expect(player.playing, isTrue);
+    expect(pause.hitTestable(), findsOneWidget);
+  });
+
   for (final (language, more, pause, like, after) in [
     (AppLanguage.zhHans, '更多操作', '暂停', '喜欢', '播完当前歌曲'),
     (AppLanguage.zhHant, '更多操作', '暫停', '喜歡', '播完目前歌曲'),

@@ -18,6 +18,7 @@ import '../core/webdav.dart';
 import '../playback/player.dart';
 import 'desktop_controls.dart';
 import 'downloads.dart';
+import 'duo_viewport.dart';
 import 'listening_feature.dart';
 import 'local_collection.dart';
 import 'music_sidebar.dart';
@@ -187,10 +188,16 @@ class _ShellState extends State<Shell> {
     final width = MediaQuery.sizeOf(context).width;
     final wide = _wide;
     final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+    // UIKit reports the physical bar edge. Only trade the bottom bar for a
+    // compact rail when it still leaves a phone-sized content column.
+    final edge = DuoViewport.navigationEdgeOf(context);
+    const railWidth = 64.0;
+    final available = width - MediaQuery.paddingOf(context).horizontal;
+    final rail = !wide && edge != null && available >= 320 + railWidth;
     return DesktopPlaybackShortcuts(
       player: player,
       child: Scaffold(
-        bottomNavigationBar: wide || keyboard
+        bottomNavigationBar: wide || rail || keyboard
             ? null
             : _NavigationSurface(
                 child: NavigationBar(
@@ -207,8 +214,13 @@ class _ShellState extends State<Shell> {
                 ),
               ),
         body: SafeArea(
-          bottom: wide || keyboard,
+          bottom: wide || rail || keyboard,
           child: Row(
+            textDirection: switch (edge) {
+              AxisDirection.left => TextDirection.ltr,
+              AxisDirection.right => TextDirection.rtl,
+              _ => null,
+            },
             children: [
               if (wide)
                 MusicSidebar(
@@ -219,6 +231,22 @@ class _ShellState extends State<Shell> {
                   onPage: _go,
                   onServer: (section) => _go(2, section: section),
                   onLocal: (index) => _go(2, localPage: index),
+                )
+              else if (rail)
+                NavigationRail(
+                  minWidth: railWidth,
+                  scrollable: true,
+                  groupAlignment: 0.5,
+                  selectedIndex: _page,
+                  onDestinationSelected: _go,
+                  destinations: [
+                    for (final tab in tabs)
+                      NavigationRailDestination(
+                        icon: Icon(tab.$2),
+                        selectedIcon: Icon(tab.$3),
+                        label: Text(tab.$1),
+                      ),
+                  ],
                 ),
               Expanded(
                 key: const ValueKey('main'),
@@ -241,7 +269,10 @@ class _ShellState extends State<Shell> {
                               ),
                               child: Column(
                                 children: [
-                                  _header(wide),
+                                  _header(
+                                    wide,
+                                    rail ? available - railWidth : width,
+                                  ),
                                   Expanded(child: _body()),
                                 ],
                               ),
@@ -276,7 +307,7 @@ class _ShellState extends State<Shell> {
     );
   }
 
-  Widget _header(bool wide) {
+  Widget _header(bool wide, double width) {
     final l10n = context.l10n;
     final tabs = localizedMusicTabs(l10n);
     final locals = localizedLocalSections(l10n);
@@ -307,8 +338,7 @@ class _ShellState extends State<Shell> {
     final compact =
         !wide &&
         quick != null &&
-        (MediaQuery.sizeOf(context).width < 365 ||
-            MediaQuery.textScalerOf(context).scale(14) > 20);
+        (width < 365 || MediaQuery.textScalerOf(context).scale(14) > 20);
     return Padding(
       padding: EdgeInsets.only(top: wide ? 20 : 8, bottom: wide ? 18 : 10),
       child: Row(
@@ -372,9 +402,7 @@ class _ShellState extends State<Shell> {
               child: showName && !compact
                   ? ConstrainedBox(
                       constraints: BoxConstraints(
-                        maxWidth:
-                            MediaQuery.sizeOf(context).width *
-                            (wide ? .22 : .5),
+                        maxWidth: width * (wide ? .22 : .5),
                       ),
                       child: TextButton.icon(
                         onPressed: widget.onSwitch,

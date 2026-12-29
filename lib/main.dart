@@ -14,6 +14,7 @@ import 'playback/lan_audio.dart';
 import 'playback/history.dart';
 import 'playback/player.dart';
 import 'ui/drift_launch.dart';
+import 'ui/duo_viewport.dart';
 import 'ui/service_home.dart';
 import 'ui/style.dart';
 
@@ -22,14 +23,19 @@ Future<void> main() async {
   final preferences = AppPreferences();
   Future<Widget> initialize() => _preparePlayer(preferences);
   final Widget home;
+  Future<ServiceHome>? phoneSession;
   if (Platform.isIOS) {
-    home = await prepareIOSLaunch(preferences, initialize);
+    final ready = _preparePlayer(preferences);
+    phoneSession = ready;
+    home = await prepareIOSLaunch(preferences, () => ready);
   } else if (Platform.isAndroid) {
     home = await prepareAndroidLaunch(initialize);
   } else {
     home = DriftLaunch(initialize: initialize);
   }
-  runApp(OpenM(preferences: preferences, home: home));
+  runApp(
+    OpenM(preferences: preferences, home: home, phoneSession: phoneSession),
+  );
 }
 
 /// A MediaBrowser may start the cached engine without a phone Activity.
@@ -76,7 +82,7 @@ Future<DriftLaunch> prepareIOSLaunch(
   return DriftLaunch(initialize: () => prepared);
 }
 
-Future<Widget> _preparePlayer(AppPreferences preferences) async {
+Future<ServiceHome> _preparePlayer(AppPreferences preferences) async {
   final home = await getApplicationSupportDirectory();
   final library = Library.open(home);
   final browser = Platform.isAndroid ? Completer<AndroidCatalog?>() : null;
@@ -148,7 +154,13 @@ Future<Widget> _preparePlayer(AppPreferences preferences) async {
 }
 
 class OpenM extends StatefulWidget {
-  const OpenM({super.key, required this.home, this.preferences});
+  const OpenM({
+    super.key,
+    required this.home,
+    this.preferences,
+    this.phoneSession,
+  });
+  final Future<ServiceHome>? phoneSession;
   final Widget home;
   final AppPreferences? preferences;
 
@@ -192,6 +204,22 @@ class _OpenMState extends State<OpenM> {
           locale: prefs.language.locale,
           supportedLocales: AppStrings.supportedLocales,
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          builder: widget.phoneSession == null
+              ? null
+              : (context, navigator) => DuoViewport(
+                  companion: FutureBuilder<ServiceHome>(
+                    future: widget.phoneSession,
+                    builder: (_, snapshot) {
+                      final session = snapshot.data;
+                      if (session == null) return const SizedBox.shrink();
+                      return DuoArtwork(
+                        player: session.player,
+                        gateway: () => session.services.current?.gateway,
+                      );
+                    },
+                  ),
+                  child: navigator!,
+                ),
           home: widget.home,
         ),
       ),
