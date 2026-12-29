@@ -4,6 +4,8 @@
 
 听澜是使用 Flutter + Rust 开发的个人音乐播放器。**首次选择音乐服务，下次默认打开上次的服务**，不会自动播放。可直连已有服务，也能离线使用本地曲库，无需注册听澜账号。
 
+[听澜Music 技术支持](SUPPORT.md) · [问题反馈](https://github.com/foqianyilishazi/tinglan/issues) · [MIT 许可证](LICENSE)
+
 当前源码 **0.2.0+11**，尚未公开发布。查看[新版变化、安装和调试版换签指南](docs/release-0.2.0.md)或[构建与交付记录](docs/delivery.md)。已公开的 [v0.1.7](https://github.com/foqianyilishazi/tinglan/releases/tag/v0.1.7) 是调试版，不能直接用新版正式签名 APK 覆盖。
 
 ## 界面预览
@@ -269,3 +271,9 @@ Flutter 测试实际加载 Rust 库，使用生成的 WAV 和临时 SQLite 验�
 真机验收仍需检查：离线导入和解码、锁屏续播、耳机切歌、拔出耳机自动暂停、来电/其他音频焦点中断及恢复、弱网重试、真实服务连接与切换，以及长时间前后台切换的内存和耗电。测试通过不代表这些场景已在设备上实测。
 
 更多说明：[产品范围](PRODUCT.md) · [设计与实现取舍](DESIGN.md)。
+
+## 版权与许可
+
+Copyright © 2026 foqianyilishazi
+
+本项目采用 [MIT 许可证](LICENSE)。分发本软件的副本或实质性部分时，请保留版权声明和许可声明。第三方依赖遵循各自的许可证。
