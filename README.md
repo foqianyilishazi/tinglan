@@ -5,7 +5,7 @@
 
 <p align="center">
   <strong>开源的跨平台音乐播放器，离线听本地歌曲，直连你的 NAS。</strong><br>
-  An open-source player for local and self-hosted music.
+  An open-source player for local and self-hosted music · <a href="README.en.md">English guide</a>
 </p>
 
 <p align="center">
@@ -28,7 +28,7 @@
 
 ## 开始听歌
 
-**无需注册听澜账号，也不用额外部署服务器。** 第一次打开时，选一个音乐来源就能开始。
+**无需注册听澜账号，也不用额外部署服务器。** 第一次试用，选「本地音乐」就能开始。进入曲库后，可在「我的 → 语言」切换简体中文、繁体中文、英语或日语。
 
 - **手机或电脑里的歌**：选「本地音乐 → 导入本地音乐」，多选 MP3、FLAC、M4A 等文件，点一首就能听。听澜保存一份副本，断网也能播放，移除副本不会删除原文件。
 - **NAS 或音乐服务器**：选 Navidrome、Subsonic、Jellyfin、Emby、Plex 或群晖 Audio Station，填好 HTTPS 地址和登录信息，点「连接」。也可以用 [WebDAV](docs/guide.md#服务说明) 浏览音乐目录、打开 M3U / M3U8 歌单。
@@ -47,15 +47,15 @@
 
 [GitHub 发布页 · v0.2.0](https://github.com/foqianyilishazi/tinglan/releases/tag/v0.2.0) · [更新内容与安装指南](docs/release-0.2.0.md) · [SHA-256 校验文件](https://github.com/foqianyilishazi/tinglan/releases/download/v0.2.0/SHA256SUMS)
 
-| 平台 | 下载 | 安装前请注意 |
-| --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/foqianyilishazi/tinglan/releases/download/v0.2.0/Tinglan-0.2.0.11-windows-x64-setup.exe) | 安装程序未签名，需 Microsoft Visual C++ x64 运行库。 |
-| Ubuntu 24.04 amd64 | [DEB](https://github.com/foqianyilishazi/tinglan/releases/download/v0.2.0/Tinglan-0.2.0%2B11-amd64.deb) | 用 `apt` 安装，其他发行版尚未验证。 |
-| macOS 12+ | [通用 ZIP](https://github.com/foqianyilishazi/tinglan/releases/download/v0.2.0/OpenM-0.2.0-macos-universal-local-adhoc.zip) | Apple Silicon 和 Intel。仅本地临时签名，未公证。 |
-| Android ARM64 | [APK](https://github.com/foqianyilishazi/tinglan/releases/download/v0.2.0/OpenM-0.2.0-android-arm64-unsigned.apk) | **未签名，不能直接安装**，需自行签名。 |
-| iOS arm64 | [IPA](https://github.com/foqianyilishazi/tinglan/releases/download/v0.2.0/OpenM-0.2.0-ios-arm64-unsigned.ipa) | **未签名，不能直接安装**，需自行配置权限、描述文件和签名。 |
+| 选择平台下载 | 安装前请注意 |
+| --- | --- |
+| [Windows x64 · EXE](https://github.com/foqianyilishazi/tinglan/releases/download/v0.2.0/Tinglan-0.2.0.11-windows-x64-setup.exe) | 安装程序未签名，需 Microsoft Visual C++ x64 运行库。 |
+| [Ubuntu 24.04 amd64 · DEB](https://github.com/foqianyilishazi/tinglan/releases/download/v0.2.0/Tinglan-0.2.0%2B11-amd64.deb) | 用 `apt` 安装，其他发行版尚未验证。 |
+| [macOS 12+ · ZIP](https://github.com/foqianyilishazi/tinglan/releases/download/v0.2.0/OpenM-0.2.0-macos-universal-local-adhoc.zip) | Apple Silicon 和 Intel 通用包。仅本地临时签名，未公证。 |
+| [Android ARM64 · APK](https://github.com/foqianyilishazi/tinglan/releases/download/v0.2.0/OpenM-0.2.0-android-arm64-unsigned.apk) | **未签名，不能直接安装**，需自行签名。 |
+| [iOS arm64 · IPA](https://github.com/foqianyilishazi/tinglan/releases/download/v0.2.0/OpenM-0.2.0-ios-arm64-unsigned.ipa) | **未签名，不能直接安装**，需自行配置权限、描述文件和签名。 |
 
-升级前请先[保护曲库](docs/release-0.2.0.md#升级前保护曲库)。**Android v0.1.7 调试版没有导出入口，请保留原应用，不要卸载或清除数据。**
+升级前请先[保护曲库](docs/release-0.2.0.md#升级前保护曲库)。已有导出功能的版本，可用「我的 → 备份与恢复 → 导出备份」将文件保存到应用外。**Android v0.1.7 调试版没有导出入口，请保留原应用，不要卸载或清除数据。**
 
 ## 从源码运行
 
